@@ -9,7 +9,7 @@ import { machine, repo, write, dump, SECRET } from './helpers.mjs';
 import { openDb } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
 import { encoded } from '../src/context.mjs';
-import { plan, dueTarget, commandLine, runAudit } from '../src/audit-run.mjs';
+import { plan, stage, dueTarget, commandLine, runAudit } from '../src/audit-run.mjs';
 
 const MIN = 60000; const DAY = 86400000;
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -111,7 +111,7 @@ test('AUDIT-RUN-9 (criterion 9) a due audit runs in a process group of its own: 
 test('AUDIT-RUN-10 (criterion 10) the command line has no tool that writes, runs a command or uses the network, and no folder of reference/ or ~/.claude/projects/', async () => {
   const { dirs, alpha, fake, answer, real } = setup();
   write(path.join(alpha, 'CLAUDE.md'), 'one\n@../reference/x.md\n'); repo(dirs, 'reference', { 'x.md': `${SECRET}\n` });
-  const p = plan(alpha); const args = commandLine(p);
+  const p = plan(alpha); const stageDir = fs.mkdtempSync(path.join(dirs.root, 'stage-')); const args = commandLine(stage(p, stageDir));
   const after = (flag) => args.filter((_, i) => args[i - 1] === flag);
   assert.deepEqual([after('--tools'), after('--allowedTools'), after('--permission-mode'), after('--permission-prompts')], [['Read'], ['Read'], ['dontAsk'], ['none']]);
   for (const f of ['-p', '--restricted', '--strict-mcp-config', '--no-session-persistence']) assert.ok(args.includes(f), f);
@@ -119,13 +119,14 @@ test('AUDIT-RUN-10 (criterion 10) the command line has no tool that writes, runs
   assert.deepEqual(JSON.parse(after('--settings')[0]).permissions.deny, ['Read(**/.env)', 'Read(**/.env.*)']);
   const bad = [path.join(dirs.projects, 'reference'), path.join(dirs.claude, 'projects')];
   const near = (d) => bad.some((b) => d === b || d.startsWith(`${b}/`) || b.startsWith(`${d}/`));
-  assert.deepEqual(after('--add-dir'), [real(path.join(dirs.root, 'config', 'home')), path.join(dirs.claude, 'rules')]);
+  assert.deepEqual(after('--add-dir'), [stageDir], 'the one extra folder is the folder of the copies');
   assert.ok(!after('--add-dir').some(near) && !p.files.some(near), 'no folder or file of reference/ or ~/.claude/projects/');
   assert.deepEqual(p.files.sort(), [path.join(alpha, '.claude', 'rules', 'style.md'), path.join(alpha, 'CLAUDE.md'), real(path.join(dirs.claude, 'CLAUDE.md')), path.join(dirs.claude, 'rules', 'machine.md')].sort());
   // The real call: the same arguments, the project as its folder, no key of a paid account in its environment.
   process.env.ANTHROPIC_API_KEY = 'sk-test-key';
   try { answer('{"findings": []}'); await runAudit(openDb(), alpha); } finally { delete process.env.ANTHROPIC_API_KEY; }
-  assert.deepEqual(fs.readFileSync(path.join(fake, 'args'), 'utf8').split('\n').slice(0, -1), args);
+  const ran = fs.readFileSync(path.join(fake, 'args'), 'utf8').split('\n').slice(0, -1);
+  assert.deepEqual(ran.filter((_, i) => ran[i - 1] !== '--add-dir'), args.filter((_, i) => args[i - 1] !== '--add-dir'), 'the same arguments, with a new folder of copies');
   assert.equal(fs.readFileSync(path.join(fake, 'cwd'), 'utf8').trim(), alpha);
   assert.ok(!fs.readFileSync(path.join(fake, 'env'), 'utf8').includes('sk-test-key'));
   const prompt = fs.readFileSync(path.join(fake, 'prompt'), 'utf8');

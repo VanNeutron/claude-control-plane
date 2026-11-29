@@ -226,7 +226,7 @@ function ring(pct, label = 'context', [mid, high] = [30, 50], say = `Context ${p
 const LIMIT_NAMES = { five_hour: '5 hours', seven_day: 'week · all' };
 // The switch "planLimits" is off and no session wrote limits: an empty ring that says so. It is not an error.
 function limitsOff() {
-  return h('div', { class: 'ringbox old', title: 'The plan limits are off. Set "planLimits" to true in config/thresholds.json, or install the status line helper (README).' },
+  return h('div', { class: 'ringbox old', title: 'The plan limits are off. Set "planLimits" to true in config/local.json, or install the status line helper (README).' },
     s('svg', { class: 'ring low', width: 48, height: 48, viewBox: '0 0 48 48', role: 'img', 'aria-label': 'Plan limits: not configured' }, s('circle', { class: 'track', cx: 24, cy: 24, r: 19 }), s('text', { x: 24, y: 28, 'text-anchor': 'middle' }, '–')),
     h('span', {}, 'plan limits'), h('span', { class: 'ahead' }, 'not configured'));
 }
@@ -417,7 +417,10 @@ let loaded = ''; let answered = false; // the version of the first load; if the 
 async function load() {
   answered = false;
   try {
-    const r = await fetch('/api/state'); if (!r.ok) throw new Error(String(r.status));
+    const r = await fetch('/api/state');
+    // A config that cannot be read: the server answers 503 with one plain message, and the page shows it.
+    if (r.status === 503) { const m = await r.json().catch(() => ({})); if (typeof m.error === 'string') { document.getElementById('totals').replaceChildren(h('span', { class: 'stale' }, m.error)); return; } }
+    if (!r.ok) throw new Error(String(r.status));
     const next = await r.json();
     // The server or the files of the page changed: this page has the old script. Load the page again, one time for
     // each version, so that a page with a fault cannot load itself for ever.

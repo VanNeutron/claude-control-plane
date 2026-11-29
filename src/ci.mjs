@@ -7,6 +7,13 @@ import { ghBin } from './paths.mjs';
 import { insert, getMeta, setMeta } from './db.mjs';
 
 const gh = (cwd, args) => JSON.parse(execFileSync(ghBin(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 16 << 20 }));
+// A run counts as a run of the default branch only when its event is one of these. Each other event (pull_request,
+// pull_request_target, workflow_run, pull_request_review and more) can report the branch name of a fork, and the
+// author of that fork controls its workflow and job names. findings.mjs, view.mjs and cli.mjs use these two.
+export const DEFAULT_BRANCH_EVENTS = ['push', 'schedule', 'workflow_dispatch'];
+export const isDefaultBranchRun = (r, defaultBranch) => r.branch === defaultBranch && DEFAULT_BRANCH_EVENTS.includes(r.event);
+// The same rule as SQL, for a query on ci_runs with the default branch as its parameter.
+export const DEFAULT_BRANCH_SQL = `branch = ? and event in (${DEFAULT_BRANCH_EVENTS.map((e) => `'${e}'`).join(', ')})`;
 const secs = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 1000));
 
 // Each scan while a run or a workstream is active; each `idleMinutes` if not (the rate limit of GitHub).

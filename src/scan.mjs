@@ -34,6 +34,8 @@ function trimLogs() {
 // `limits` replaces a threshold of config/thresholds.json for one scan (a test sets `notify` with it).
 export function scan({ db: given, ci = true, limits: override = {} } = {}) {
   ensureDataDir();
+  // A config that cannot be read: no scan in this round, one line in the log (cli.mjs prints the error).
+  try { thresholds(); } catch (e) { if (e.config) return { skipped: e.message, errors: [e.message] }; throw e; }
   const release = lock();
   if (!release) return { skipped: 'another scan is active' };
   const db = given || openDb(); const t0 = Date.now(); const now = new Date().toISOString(); const limits = { ...thresholds(), ...override };

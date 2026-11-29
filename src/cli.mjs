@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { openDb, getMeta } from './db.mjs';
 import { scan } from './scan.mjs';
 import { GIT_SAFE } from './git.mjs';
+import { isDefaultBranchRun } from './ci.mjs';
 
 const [cmd, flag] = process.argv.slice(2);
 if (cmd === 'scan') {
@@ -26,7 +27,8 @@ if (cmd === 'scan') {
     console.log(`${p.name.padEnd(28)} ${p.head_branch || '-'}${p.dirty_count ? ` (${p.dirty_count} changed)` : ''} | sessions ${act.length} | runners ${ws.length}${q ? ` | queue ${q}` : ''} | findings ${f.filter((x) => x.severity === 'blocking').length}/${f.length}`);
     for (const w of ws) console.log(`    runner ${w.item}: ${w.stage}, ${w.model}, ${w.commits ?? 0} commit(s), peak ${w.peak_rss_gb ?? '?'} GB, ${w.branch || 'no branch'}`);
     for (const x of act) console.log(`    session ${x.id.slice(0, 8)} (${x.kind}): ${x.model || '?'}, context ${x.context_tokens} tokens, ${x.compactions} compaction(s), last ${x.last_at}${x.waiting ? `, WAITS: ${x.waiting}` : ''}`);
-    for (const r of all("select * from ci_runs where project = ? and status != 'completed'", p.path)) console.log(`    CI ${r.workflow} on ${r.branch}: ${r.status}${r.current_job ? ` (${r.current_job})` : ''}, ${Math.round(r.duration_s / 60)} min`);
+    // A run with the name of the default branch that is not a run of it (a fork) is not listed.
+    for (const r of all("select * from ci_runs where project = ? and status != 'completed'", p.path).filter((x) => x.branch !== p.default_branch || isDefaultBranchRun(x, p.default_branch))) console.log(`    CI ${r.workflow} on ${r.branch}: ${r.status}${r.current_job ? ` (${r.current_job})` : ''}, ${Math.round(r.duration_s / 60)} min`);
   }
   console.log('');
   for (const f of open.sort((a, b) => (a.severity < b.severity ? -1 : 1))) console.log(`[${f.severity}] ${f.project === 'global' ? 'global' : path.basename(f.project)} · ${f.category}: ${f.title}`);

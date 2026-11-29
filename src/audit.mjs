@@ -139,7 +139,7 @@ function sessionFindings(db, projects, files, limits) {
   // Its age comes from the time of the file.
   const time = Number.isNaN(at) ? st.mtimeMs : at;
   const stale = Date.now() - time > STALE_DAYS * 86400000 ? [{ key: 'global|audit-session:stale', project: 'global', category: 'instructions', severity: 'cleanup',
-    title: 'The audit did not run', evidence: `The newest result of the audit is from ${new Date(time).toISOString().slice(0, 10)}.${limits.audit ? ' The scan starts an audit of each project at least one time each week.' : ' The automatic audit is off (the switch "audit" in config/thresholds.json).'}`,
+    title: 'The audit did not run', evidence: `The newest result of the audit is from ${new Date(time).toISOString().slice(0, 10)}.${limits.audit === true ? ' The scan starts an audit of each project at least one time each week.' : ' The automatic audit is off (the switch "audit" in config/local.json).'}`,
     fix: 'In the folder of the control plane, run "bin/control audit global" and read its line. If it says "failed", start "claude" one time in a terminal to check the sign-in.' }] : [];
   if (Number.isNaN(at) || !Array.isArray(doc.findings)) return [...keep().filter((f) => !f.key.endsWith(':stale')), ...stale];
 

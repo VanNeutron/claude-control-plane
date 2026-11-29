@@ -1,12 +1,9 @@
 // The findings that need no model. Each one has a key; a finding whose condition is false in a scan closes by
 // itself, because the fix is made at the source and not here (spec principle 1).
 import path from 'node:path';
-import { usualSeconds } from './ci.mjs';
+import { usualSeconds, isDefaultBranchRun } from './ci.mjs';
 
 const RED = ['failure', 'timed_out', 'startup_failure'];
-// A run of a pull request reports the head branch of the pull request. A fork can name its branch "main": such a run is
-// not a run of the default branch, and its workflow and job names come from the author of the pull request.
-export const PR_EVENTS = ['pull_request', 'pull_request_target'];
 
 export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [], ms: 0 }) {
   const out = []; const add = (project, category, severity, key, title, evidence, fix) => out.push({ key: `${project}|${key}`, project, category, severity, title, evidence, fix });
@@ -37,7 +34,8 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
     // CI
     const newest = {};
     for (const r of all('select * from ci_runs where project = ? order by created_at desc', P)) {
-      if (r.branch === p.default_branch && PR_EVENTS.includes(r.event)) continue;
+      // A run with the name of the default branch that is not a run of it (a fork can name its branch "main"): skip it.
+      if (r.branch === p.default_branch && !isDefaultBranchRun(r, p.default_branch)) continue;
       const k = `${r.workflow}|${r.branch}`; if (newest[k]) continue; newest[k] = r;
       if (r.status === 'completed' && RED.includes(r.conclusion) && r.branch === p.default_branch) {
         // A scheduled run can be days old. The finding says how old its evidence is, and if the branch moved since.

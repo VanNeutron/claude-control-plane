@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { usualSeconds } from './ci.mjs';
+import { usualSeconds, DEFAULT_BRANCH_SQL } from './ci.mjs';
 import { REPO, projectsSetting } from './paths.mjs';
 
 const STAGES = ['queued', 'building', 'committed', 'ci', 'merged'];
@@ -84,8 +84,8 @@ export function buildState(db, limits, now = new Date().toISOString()) {
     const mine = findings.filter((f) => f.project === p.path);
     const ciActive = all("select * from ci_runs where project = ? and status != 'completed' order by created_at desc", p.path);
     const ciOf = (branch) => { const r = ciActive.find((x) => x.branch === branch); const usual = r && usualSeconds(db, p.path, r.workflow); return r ? { workflow: r.workflow, job: r.current_job, minutes: Math.round(r.duration_s / 60), usual: usual ? Math.round(usual / 60) : null } : null; };
-    // A pull request run of a fork branch that is also named like the default branch is not a run of the default branch.
-    const mainRun = all("select * from ci_runs where project = ? and branch = ? and coalesce(event, '') not in ('pull_request', 'pull_request_target') order by created_at desc limit 1", p.path, p.default_branch)[0];
+    // Only a run of the default branch (DEFAULT_BRANCH_SQL in src/ci.mjs): a fork can name its branch like it.
+    const mainRun = all(`select * from ci_runs where project = ? and ${DEFAULT_BRANCH_SQL} order by created_at desc limit 1`, p.path, p.default_branch)[0];
     const last = all('select * from commits where project = ? order by at desc limit 1', p.path)[0];
     const runner = all('select * from runners where project = ?', p.path)[0];
     const card = (w) => {

@@ -16,10 +16,14 @@ import { instructionFiles, auditPath } from './audit.mjs';
 export const claudeBin = () => process.env.CONTROL_CLAUDE_BIN || path.join(os.homedir(), '.local', 'bin', 'claude');
 const QUIET_MS = 10 * 60000; const WEEK_MS = 7 * 86400000; const RETRY_MS = 3600000; const TIME_LIMIT_MS = 5 * 60000;
 const MAX_OUT = 5 << 20; const MAX_FINDINGS = 50; const KINDS = ['conflict', 'duplicate', 'dead-reference'];
+// The switch "audit" is on only when it is the value true: a text "false" or a 1 is off.
+export const auditOn = (limits) => limits?.audit === true;
 const lockPath = () => path.join(dataDir(), 'audit.lock');
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const real = (f) => { try { return fs.realpathSync.native(f); } catch { return null; } };
-const inside = (p, d) => p === d || p.startsWith(`${d}/`);
+// The disk of a Mac does not see the case of a letter: compare in lower case.
+const inside = (p, d) => { const a = p.toLowerCase(); const b = d.toLowerCase(); return a === b || a.startsWith(`${b}/`); };
+const MAX_COPY = 1 << 20; // a global instruction file above 1 MB is not copied
 
 // Folders that the model never gets: the folders of "neverOpen" and ~/.claude/projects (transcripts and memory of all sessions).
 function forbidden() {
@@ -27,26 +31,27 @@ function forbidden() {
   return [...new Set([...list, ...list.map(real).filter(Boolean)])];
 }
 
-// What one run reads: the instruction files of the target (a project folder or 'global') by their real path, the
-// folders outside the project that hold them, and one signature of their paths, sizes and times of change. A file
-// in a forbidden folder is left out. A folder that holds a forbidden folder (a plain ~/.claude holds
-// ~/.claude/projects) is given to the run with a deny rule for each forbidden folder in it. With no instruction file
-// of its own, a target has nothing to audit.
+// What one run reads: the instruction files of the target (a project folder or 'global') by their real path (a
+// symlink is resolved), and one signature of their paths, sizes and times of change. A file whose real path is in a
+// forbidden folder, a file that is not a regular file, and a global file above 1 MB are left out. The run never gets
+// a folder outside the project: stage() copies the global files into a temporary folder. With no instruction file of
+// its own, a target has nothing to audit.
 export function plan(target) {
   const global = target === 'global'; const bad = forbidden();
-  const files = new Map(); const dirs = new Set();
+  const files = new Map();
   for (const f of global ? instructionFiles('global') : [...instructionFiles(target), ...instructionFiles('global')]) {
     const r = real(f); if (!r || files.has(r)) continue;
-    const d = path.dirname(r);
     if (bad.some((b) => inside(r, b))) continue;
+    let st; try { st = fs.lstatSync(r); } catch { continue; }
+    const own = !global && inside(r, target);
+    if (!st.isFile() || (!own && st.size > MAX_COPY)) continue;
     files.set(r, f);
-    if (global || !inside(r, target)) dirs.add(d);
   }
-  const deny = bad.filter((b) => [...dirs].some((d) => inside(b, d)));
-  const own = [...files.keys()].filter((r) => global || inside(r, target));
-  if (!own.length) return null;
+  const own = [...files.keys()].filter((r) => !global && inside(r, target));
+  if (!global && !own.length) return null;
+  if (global && !files.size) return null;
   const stats = [...files.keys()].sort().map((r) => { const s = fs.statSync(r); return [r, s.size, s.mtimeMs]; });
-  return { target, name: global ? 'global' : path.basename(target), files: [...files.keys()], listed: [...files.values()], dirs: [...dirs], deny,
+  return { target, name: global ? 'global' : path.basename(target), files: [...files.keys()], listed: [...files.values()], own, copy: [...files.keys()].filter((r) => !own.includes(r)),
     sig: crypto.createHash('sha256').update(stats.map((x) => x.join('\t')).join('\n')).digest('hex').slice(0, 32), newest: Math.max(...stats.map((x) => x[2])) };
 }
 
@@ -74,7 +79,7 @@ export function lockHolder() {
 // The step of the scan: start the due audit as a process of its own and return at once. The process has its own
 // session and process group (detached), so it is no child that launchd stops with the scan, and the scan does not wait.
 export function startDue(db, projects, limits) {
-  if (!limits.audit || db.prepare('select 1 from runners where active = 1').get() || lockHolder()) return null;
+  if (!auditOn(limits) || db.prepare('select 1 from runners where active = 1').get() || lockHolder()) return null;
   // A gap between two starts: a change of a global file makes each project due, and the usage of the plan must not go in one burst.
   const last = db.prepare('select max(at) at from audit_runs').get()?.at;
   if (last && Date.parse(last) > Date.now() - (limits.auditGapMinutes ?? 10) * 60000) return null;
@@ -88,13 +93,25 @@ export function startDue(db, projects, limits) {
   return t;
 }
 
+// Copy the global files of a plan into `dir` (a new temporary folder): dir/<n>/<name>. It gives the plan with the
+// folders of the run ([dir]), the files that the prompt names (the project files, then the copies) and the map from
+// a copy back to its real file. The copy is made from the real path that plan() checked; the copy is a regular file.
+export function stage(p, dir) {
+  const back = new Map(); const copies = [];
+  p.copy.forEach((r, i) => {
+    const to = path.join(dir, String(i), path.basename(r)); fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(r, to); fs.chmodSync(to, 0o600); copies.push(to); back.set(to.toLowerCase(), r);
+  });
+  return { ...p, dirs: [dir], named: [...p.own, ...copies], back };
+}
+
 // The command line of the run (section 2, "The run"). Read is the only tool: no Bash, no Write, no Edit, no web,
 // no subagent, no MCP server. --restricted ignores the settings files of the user and of the project (so no hook
-// of a project runs) and keeps the file tools in the working folders. The deny rules keep each .env file closed, and
-// each forbidden folder inside a working folder ("//" starts an absolute path in a permission rule of Claude Code).
+// of a project runs) and keeps the file tools in the working folders: the project folder (or nothing, for global)
+// and the temporary folder of stage(). The deny rules keep each .env file closed.
 export function commandLine(p) {
   const args = ['-p', '--output-format', 'json', '--tools', 'Read', '--allowedTools', 'Read', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-    '--restricted', '--strict-mcp-config', '--no-session-persistence', '--settings', JSON.stringify({ permissions: { deny: ['Read(**/.env)', 'Read(**/.env.*)', ...(p.deny || []).map((b) => `Read(/${b}/**)`)] } })];
+    '--restricted', '--strict-mcp-config', '--no-session-persistence', '--settings', JSON.stringify({ permissions: { deny: ['Read(**/.env)', 'Read(**/.env.*)'] } })];
   for (const d of p.dirs) args.push('--add-dir', d);
   return args;
 }
@@ -103,7 +120,7 @@ const PAID = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE
 export const runEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !PAID.test(k)));
 
 const promptFor = (p) => fs.readFileSync(path.join(REPO, 'config', 'audit-prompt.md'), 'utf8')
-  .replaceAll('{{PROJECT}}', p.name).replace('{{FILES}}', p.files.map((f) => `- ${f}`).join('\n'))
+  .replaceAll('{{PROJECT}}', p.name).replace('{{FILES}}', p.named.map((f) => `- ${f}${p.back.has(f.toLowerCase()) ? ` (a copy of ${p.listed[p.files.indexOf(p.back.get(f.toLowerCase()))]})` : ''}`).join('\n'))
   .replace('{{NEVER_OPEN}}', forbidden().map((d) => `\`${d}\``).join(', '));
 
 function call(args, cwd, input, timeoutMs) {
@@ -129,10 +146,12 @@ function answerFindings(text) {
 }
 
 // Only the fields of section 3, and only a file that the prompt named: no other text of the answer reaches the file.
+// A copy of a global file is named by its real file in the result.
 function clean(found, p) {
-  const allowed = new Set([...p.files, ...p.listed].map((f) => f.toLowerCase()));
-  const place = (x) => (x && typeof x === 'object' && typeof x.file === 'string' && path.isAbsolute(x.file) && allowed.has(path.resolve(x.file).toLowerCase())
-    && Number.isInteger(x.line) && x.line >= 1 && x.line <= 100000 ? { file: path.resolve(x.file), line: x.line } : null);
+  const allowed = new Set([...p.own, ...p.named].map((f) => f.toLowerCase()));
+  const place = (x) => { if (!(x && typeof x === 'object' && typeof x.file === 'string' && path.isAbsolute(x.file) && allowed.has(path.resolve(x.file).toLowerCase())
+    && Number.isInteger(x.line) && x.line >= 1 && x.line <= 100000)) return null;
+    const f = path.resolve(x.file); return { file: p.back.get(f.toLowerCase()) || f, line: x.line }; };
   const kept = []; let dropped = 0;
   for (const r of found) {
     const kind = typeof r?.kind === 'string' && KINDS.includes(r.kind) ? r.kind : null;
@@ -157,13 +176,15 @@ function writeResult(p, findings) {
 export async function runAudit(db, target, { timeoutMs = TIME_LIMIT_MS } = {}) {
   const p = plan(target); if (!p) return { name: target === 'global' ? 'global' : path.basename(target), result: 'nothing' };
   const at = new Date().toISOString(); const t0 = Date.now();
-  const cwd = target === 'global' ? fs.mkdtempSync(path.join(os.tmpdir(), 'control-audit-')) : target;
-  let r; try { r = await call(commandLine(p), cwd, promptFor(p), timeoutMs); } finally { if (target === 'global') fs.rmSync(cwd, { recursive: true, force: true }); }
+  // The temporary folder holds the copies of the global files; for the target global it is also the working folder.
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'control-audit-')));
+  let r; let s;
+  try { s = stage(p, tmp); r = await call(commandLine(s), target === 'global' ? tmp : target, promptFor(s), timeoutMs); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   let doc = null; try { doc = JSON.parse(r.out); } catch { /* not JSON */ }
   const u = doc?.usage || {}; const n = (v) => (Number.isInteger(v) ? v : null);
   const found = !r.timedOut && r.code === 0 && doc?.type === 'result' && doc.subtype === 'success' && !doc.is_error && typeof doc.result === 'string' ? answerFindings(doc.result) : null;
   let result = found ? 'ok' : doc?.stop_reason === 'refusal' ? 'refused' : 'failed'; let kept = []; let dropped = 0;
-  if (found) { ({ kept, dropped } = clean(found, p)); writeResult(p, kept); }
+  if (found) { ({ kept, dropped } = clean(found, s)); writeResult(p, kept); }
   const row = { project: target, at, seconds: Math.round((Date.now() - t0) / 100) / 10, input_tokens: n(u.input_tokens), output_tokens: n(u.output_tokens),
     cache_read_tokens: n(u.cache_read_input_tokens), cache_creation_tokens: n(u.cache_creation_input_tokens), result, timed_out: r.timedOut, signature: p.sig, kept: kept.length, dropped };
   insert(db, 'audit_runs', row);
@@ -176,7 +197,7 @@ export async function auditCommand(name) {
   try {
     // The switch stops the runs that start by themselves. A run with a name is a request of the user (or a start
     // by the scan, which checks the switch itself), so it runs also when the switch is false.
-    if (!name && !thresholds().audit) { say('The audit is off: the switch "audit" in config/thresholds.json is false. Name a project (or global) to run one audit now.'); return 0; }
+    if (!name && !auditOn(thresholds())) { say('The audit is off: the switch "audit" in config/local.json is false. Name a project (or global) to run one audit now.'); return 0; }
     const projects = findProjects(); let target;
     if (name) {
       target = name === 'global' ? 'global' : projects.find((q) => path.basename(q).toLowerCase() === name.toLowerCase());

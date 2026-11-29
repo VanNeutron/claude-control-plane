@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openDb } from './db.mjs';
 import { REPO, thresholds } from './paths.mjs';
+
+// The switch "planLimits"; a config that cannot be read counts as off, so the server does not stop at its start.
+export const planLimitsOn = () => { try { return thresholds().planLimits === true; } catch (e) { console.log(`${new Date().toISOString()} ${e.message}`); return false; } };
 import { buildState } from './view.mjs';
 import { startUsage } from './usage.mjs';
 
@@ -34,7 +37,8 @@ export function handler(port, dbFile) {
     if (url === '/api/state') {
       let db;
       try { db = openDb(dbFile); return send(200, 'application/json; charset=utf-8', JSON.stringify({ ...buildState(db, thresholds()), version: version() })); }
-      catch (e) { return send(500, 'application/json; charset=utf-8', JSON.stringify({ error: 'The store cannot be read.' })); }
+      // A config that cannot be read: the page shows its one message, and the server stays up.
+      catch (e) { return send(e.config ? 503 : 500, 'application/json; charset=utf-8', JSON.stringify({ error: e.config ? e.message : 'The store cannot be read.' })); }
       finally { if (db) db.close(); }
     }
     if (FONTS.has(url)) { res.writeHead(200, { ...HEADERS, 'Content-Type': 'font/woff2', 'Cache-Control': 'max-age=86400' }); return res.end(fs.readFileSync(path.join(REPO, 'web', url))); }
@@ -51,7 +55,7 @@ export function serve(port = Number(process.argv[3]) || PORT) {
   // cannot take the port ends with no read of the keychain.
   server.listen(port, '127.0.0.1', () => {
     console.log(`${new Date().toISOString()} dashboard: http://127.0.0.1:${port}/`);
-    if (port === PORT && !startUsage()) console.log(`${new Date().toISOString()} plan limits: off (the switch "planLimits" in config/thresholds.json)`);
+    if (port === PORT && !startUsage({ on: planLimitsOn() })) console.log(`${new Date().toISOString()} plan limits: off (the switch "planLimits" in config/local.json)`);
   });
   return server;
 }

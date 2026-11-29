@@ -17,7 +17,8 @@ export const dbPath = () => path.join(dataDir(), 'control.db');
 export const eventsPath = () => path.join(dataDir(), 'events.jsonl');
 // Folders of the projects folder that the scan and the audit never open, for example a folder of reference material
 // with private data (phase 2 spec, section 4, rule 4). The config value "neverOpen"; empty by default.
-export const neverOpen = () => (Array.isArray(thresholds().neverOpen) ? thresholds().neverOpen.filter((n) => typeof n === 'string' && n && !n.includes('/')) : []);
+// thresholds() checks the value, so a wrong value stops the scan and opens no folder.
+export const neverOpen = () => thresholds().neverOpen || [];
 
 export function ensureDataDir() {
   fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
@@ -26,6 +27,8 @@ export function ensureDataDir() {
 // The config: config/thresholds.json (tracked, each value with its source), with the values of config/local.json
 // (gitignored, written by the user) over it. local.json holds plain values: { "projectsDir": "~/Code" }.
 // CONTROL_LOCAL_CONFIG names another local file (the tests use it). The result is kept while no file changes.
+// A config that cannot be read throws an error with `config: true` and the message "<file> is not valid: <reason>":
+// the server shows that message, and the scan skips its round.
 export const localConfigPath = () => process.env.CONTROL_LOCAL_CONFIG || path.join(REPO, 'config', 'local.json');
 let cache = { key: null, value: null };
 export function thresholds() {
@@ -34,8 +37,13 @@ export function thresholds() {
   const key = `${mtime(base)}|${local}|${mtime(local)}`;
   if (cache.key !== key) {
     const out = Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(base, 'utf8'))).map(([k, v]) => [k, v.value]));
-    let over = {}; try { over = JSON.parse(fs.readFileSync(local, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw new Error(`${local} is not valid JSON`); }
-    if (over && typeof over === 'object' && !Array.isArray(over)) for (const [k, v] of Object.entries(over)) out[k] = v && typeof v === 'object' && !Array.isArray(v) && 'value' in v ? v.value : v;
+    const name = path.relative(REPO, local).startsWith('..') ? local : path.relative(REPO, local);
+    const bad = (reason) => Object.assign(new Error(`${name} is not valid: ${reason}`), { config: true });
+    let over = {}; try { over = JSON.parse(fs.readFileSync(local, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw bad(e instanceof SyntaxError ? `not JSON (${e.message})` : e.message); }
+    if (!over || typeof over !== 'object' || Array.isArray(over)) throw bad('the file must hold one JSON object');
+    for (const [k, v] of Object.entries(over)) out[k] = v && typeof v === 'object' && !Array.isArray(v) && 'value' in v ? v.value : v;
+    if (!Array.isArray(out.neverOpen) || !out.neverOpen.every((n) => typeof n === 'string' && n && !n.includes('/') && n !== '.' && n !== '..'))
+      throw bad('"neverOpen" must be a list of folder names, for example ["client-files"]');
     cache = { key, value: out };
   }
   return structuredClone(cache.value);
