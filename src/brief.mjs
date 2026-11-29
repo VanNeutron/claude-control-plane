@@ -1,0 +1,30 @@
+// The brief: what the runners and the sessions did in the last hours, and what waits for the user, ranked.
+// A view of the store: it reads, it writes nothing, it makes no model call. Lines of plain text.
+import path from 'node:path';
+
+const hoursAgo = (iso, now) => Math.max(0, Math.round((Date.parse(now) - Date.parse(iso)) / 3600000));
+const age = (iso, now) => { const h = hoursAgo(iso, now); return h < 1 ? 'less than 1 h' : h < 48 ? `${h} h` : `${Math.round(h / 24)} d`; };
+
+export function buildBrief(db, { hours = 12, now = new Date().toISOString() } = {}) {
+  const all = (sql, ...a) => db.prepare(sql).all(...a); const since = new Date(Date.parse(now) - hours * 3600000).toISOString();
+  const name = (p) => (p === 'global' ? 'all projects' : path.basename(p)); const out = [];
+  const section = (title, rows) => { if (rows.length) out.push('', `${title} (${rows.length})`, ...rows.slice(0, 12).map((r) => `- ${r}`), ...(rows.length > 12 ? [`- and ${rows.length - 12} more`] : [])); };
+  const open = all('select * from findings where closed_at is null order by first_seen');
+  const blocking = open.filter((f) => f.severity === 'blocking');
+  out.push(`Claude Code, the last ${hours} hours`, blocking.length ? `${blocking.length} item(s) need you.` : 'Nothing needs you.');
+  section('Needs you', blocking.map((f) => `${name(f.project)}: ${f.title} (open for ${age(f.first_seen, now)})`));
+  const ended = all('select * from workstreams where ended_at > ? order by ended_at', since);
+  const good = ended.filter((w) => ['done', 'merged'].includes(w.result));
+  section('Finished by the runners', good.map((w) => `${name(w.project)}: ${w.item}${w.title ? ` — ${w.title}` : ''}`));
+  section('Ended with no good result', ended.filter((w) => !good.includes(w)).map((w) => `${name(w.project)}: ${w.item} (${w.result || w.stage})`));
+  section('Pull requests merged', all("select * from prs where state = 'MERGED' and merged_at > ? order by merged_at", since).map((p) => `${name(p.project)} #${p.number}: ${p.title}`));
+  section('Pull requests open', all("select * from prs where state = 'OPEN' and draft = 0 order by created_at").map((p) => `${name(p.project)} #${p.number}: ${p.title} (open for ${age(p.created_at, now)})`));
+  section('In work now', all("select * from workstreams where ended_at is null and stage != 'lost' order by started_at").map((w) => `${name(w.project)}: ${w.item}, ${w.stage}, for ${age(w.started_at, now)}`));
+  const queued = all("select project, count(*) n from queue_items where status = 'open' group by project");
+  if (queued.length) out.push('', `Queued: ${queued.map((q) => `${name(q.project)} ${q.n}`).join(', ')}`);
+  const cleanup = open.length - blocking.length;
+  if (cleanup) out.push('', `Worth a look: ${cleanup} item(s). The dashboard has the list.`);
+  const limits = all('select * from limits order by name').filter((l) => !l.resets_at || l.resets_at > now);
+  if (limits.length) out.push('', `Plan limits: ${limits.map((l) => `${l.name.replace(/_/g, ' ')} ${Math.round(l.used_pct)}%`).join(', ')}`);
+  return out.join('\n');
+}

@@ -1,0 +1,64 @@
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { openDb, getMeta } from './db.mjs';
+import { scan } from './scan.mjs';
+
+const [cmd, flag] = process.argv.slice(2);
+if (cmd === 'scan') {
+  const r = scan();
+  // --quiet (the background job): a line only for an error, so the log stays small.
+  if (flag !== '--quiet' || (r.errors && r.errors.length)) console.log(`${new Date().toISOString()} ${r.skipped ? `skipped: ${r.skipped}` : `scan of ${r.projects} project(s) in ${r.ms} ms${r.errors.length ? `; errors: ${r.errors.join(' | ')}` : ''}`}`);
+} else if (cmd === 'status') {
+  const db = openDb(); const all = (sql, ...a) => db.prepare(sql).all(...a);
+  const last = JSON.parse(getMeta(db, 'last_scan') || 'null');
+  console.log(last ? `Last scan: ${last.at} (${last.ms} ms, ${last.projects} projects${last.errors.length ? `, ${last.errors.length} error(s): ${last.errors.join(' | ')}` : ''})` : 'No scan yet.');
+  if (last?.steps?.length) console.log(`Longest steps: ${last.steps.map(([n, ms]) => `${n} ${ms} ms`).join(', ')}`);
+  const s = all('select * from samples order by at desc limit 1')[0];
+  if (s) console.log(`Machine: CPU ${s.cpu_pct} %, memory ${s.mem_used_gb} of ${s.mem_total_gb} GB, runners ${s.runner_rss_gb} GB`);
+  const open = all('select * from findings where closed_at is null');
+  console.log(`\nNeeds you: ${open.filter((f) => f.severity === 'blocking').length} blocking, ${open.filter((f) => f.severity === 'cleanup').length} worth a look\n`);
+  for (const p of all('select * from projects order by name')) {
+    const act = all('select * from sessions where project = ? and ended_at is null and last_at > ?', p.path, new Date(Date.now() - 30 * 60000).toISOString());
+    const ws = all('select * from workstreams where project = ? and ended_at is null', p.path);
+    const f = open.filter((x) => x.project === p.path);
+    const q = all("select status, count(*) n from queue_items where project = ? group by status", p.path).map((r) => `${r.n} ${r.status}`).join(', ');
+    console.log(`${p.name.padEnd(28)} ${p.head_branch || '-'}${p.dirty_count ? ` (${p.dirty_count} changed)` : ''} | sessions ${act.length} | runners ${ws.length}${q ? ` | queue ${q}` : ''} | findings ${f.filter((x) => x.severity === 'blocking').length}/${f.length}`);
+    for (const w of ws) console.log(`    runner ${w.item}: ${w.stage}, ${w.model}, ${w.commits ?? 0} commit(s), peak ${w.peak_rss_gb ?? '?'} GB, ${w.branch || 'no branch'}`);
+    for (const x of act) console.log(`    session ${x.id.slice(0, 8)} (${x.kind}): ${x.model || '?'}, context ${x.context_tokens} tokens, ${x.compactions} compaction(s), last ${x.last_at}${x.waiting ? `, WAITS: ${x.waiting}` : ''}`);
+    for (const r of all("select * from ci_runs where project = ? and status != 'completed'", p.path)) console.log(`    CI ${r.workflow} on ${r.branch}: ${r.status}${r.current_job ? ` (${r.current_job})` : ''}, ${Math.round(r.duration_s / 60)} min`);
+  }
+  console.log('');
+  for (const f of open.sort((a, b) => (a.severity < b.severity ? -1 : 1))) console.log(`[${f.severity}] ${f.project === 'global' ? 'global' : path.basename(f.project)} · ${f.category}: ${f.title}`);
+  db.close();
+} else if (cmd === 'claim') {
+  // A session says that it works on a finding: bin/control claim F-12 [--pr 582]. The dashboard then shows the finding as "in work".
+  const id = Number(String(flag || '').replace(/^F-/i, '')); const prAt = process.argv.indexOf('--pr'); const pr = prAt > 0 ? Number(process.argv[prAt + 1]) : null;
+  const db = openDb(); const f = Number.isInteger(id) && db.prepare('select id, title, closed_at from findings where id = ?').get(id);
+  // The store keeps the project of the claim, and only a project that the scan knows: not the folder of the moment.
+  let root = ''; try { root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not in a repository */ }
+  const project = root && (db.prepare('select path from projects where path = ?').get(root)?.path || db.prepare('select project from worktrees where path = ?').get(root)?.project);
+  const fail = (text) => { console.log(text); process.exitCode = 1; };
+  if (!f) fail(`No finding ${flag}. Use the id from the text that the dashboard copied, for example F-12.`);
+  else if (f.closed_at) fail(`Finding F-${id} is closed: its condition is not true any more. Nothing to claim.`);
+  else if (prAt > 0 && !(Number.isInteger(pr) && pr > 0)) fail('Use: bin/control claim F-12 --pr 582');
+  else if (!project) fail('Run this command in the folder of a project that the control plane monitors, or in a worktree of it.');
+  else {
+    root = project;
+    db.prepare('insert into claims (finding_id, root, pr, at) values (?, ?, ?, ?) on conflict(finding_id) do update set root = excluded.root, pr = coalesce(excluded.pr, claims.pr), at = excluded.at, session_id = null')
+      .run(id, root, pr, new Date().toISOString());
+    console.log(`Claimed F-${id}: ${f.title}${pr ? ` (pull request ${pr})` : ''}. The dashboard shows it as in work. ${pr ? '' : `When you open a pull request, run: bin/control claim F-${id} --pr <number>.`}`);
+  }
+  db.close();
+} else if (cmd === 'brief') {
+  // bin/control brief [hours]: what happened and what waits for the user. Text on stdout; nothing is sent.
+  const db = openDb(); console.log((await import('./brief.mjs')).buildBrief(db, { hours: Number(flag) > 0 ? Number(flag) : 12 })); db.close();
+} else if (cmd === 'limits') {
+  // A session writes the plan limits that it read with the tool of the desktop app. The next scan puts them into the store.
+  const error = (await import('./limits.mjs')).writeLimits(process.argv.slice(3));
+  if (error) { console.log(error); process.exitCode = 1; } else console.log('Written. The dashboard shows the limits after the next scan.');
+} else if (cmd === 'audit') {
+  // bin/control audit [project]: one audit run with a model for the project (or global), or for the one that is due.
+  process.exitCode = await (await import('./audit-run.mjs')).auditCommand(flag);
+} else if (cmd === 'serve') {
+  (await import('./server.mjs')).serve();
+} else console.log('Use: bin/control scan | status | brief [hours] | limits name=percent ... [--resets <time>] | serve | claim F-<id> [--pr <number>] | audit [project]');

@@ -1,0 +1,80 @@
+// The CI runs of a project, read from GitHub with `gh` (read only: `run list` and `run view`).
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { BACKLOG_FILES } from './backlog.mjs';
+import { ghBin } from './paths.mjs';
+import { insert, getMeta, setMeta } from './db.mjs';
+
+const gh = (cwd, args) => JSON.parse(execFileSync(ghBin(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 16 << 20 }));
+const secs = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 1000));
+
+// Each scan while a run or a workstream is active; each `idleMinutes` if not (the rate limit of GitHub).
+// `idle.left` is the number of projects with no work that this scan can still read.
+export function scanCi(db, project, now, idleMinutes, idle = { left: Infinity }) {
+  const p = db.prepare('select remote, has_ci from projects where path = ?').get(project);
+  if (!p || !/github\.com/.test(p.remote || '')) return 'no github';
+  const busy = db.prepare("select count(*) n from ci_runs where project = ? and status != 'completed'").get(project).n + db.prepare("select count(*) n from prs where project = ? and state = 'OPEN' and updated_at > ?").get(project, new Date(Date.parse(now) - 30 * 60000).toISOString()).n // a pull request in work, not one of a bot that waits for days
+    + db.prepare("select count(*) n from workstreams where project = ? and ended_at is null and stage != 'lost'").get(project).n;
+  const last = Date.parse(getMeta(db, `ci:${project}`) || 0);
+  if (!busy && Date.parse(now) - last < idleMinutes * 60000) return 'not due';
+  // The projects with no work are all due at the same moment. One scan reads only `idle.left` of them; the others wait for the next scan.
+  if (!busy && idle.left-- <= 0) return 'later';
+  scanPrs(db, project, now);
+  scanIssues(db, project);
+  if (!p.has_ci) { setMeta(db, `ci:${project}`, now); return 'no ci'; }
+  let runs;
+  try { runs = gh(project, ['run', 'list', '--limit', '40', '--json', 'databaseId,headBranch,workflowName,status,conclusion,event,headSha,createdAt,updatedAt']); } catch { setMeta(db, `ci:${project}`, now); return 'read failed'; } // a project that GitHub refuses must not use an idle read in each scan
+  setMeta(db, `ci:${project}`, now);
+  for (const r of runs) {
+    const old = db.prepare('select status, failed_job from ci_runs where project = ? and run_id = ?').get(project, r.databaseId);
+    let current = null; let failed = old?.failed_job || null;
+    const red = ['failure', 'timed_out', 'startup_failure'].includes(r.conclusion);
+    if (r.status !== 'completed' || (red && !failed && Date.parse(now) - Date.parse(r.createdAt) < 7 * 86400000)) {
+      try {
+        const jobs = gh(project, ['run', 'view', String(r.databaseId), '--json', 'jobs']).jobs || [];
+        current = jobs.find((j) => j.status === 'in_progress')?.name || null;
+        failed = jobs.find((j) => j.conclusion === 'failure')?.name || failed;
+      } catch { /* the next scan reads it */ }
+    }
+    insert(db, 'ci_runs', { project, run_id: r.databaseId, branch: r.headBranch, workflow: r.workflowName, status: r.status, conclusion: r.conclusion || null,
+      event: r.event, sha: r.headSha, created_at: r.createdAt, updated_at: r.updatedAt,
+      duration_s: secs(r.createdAt, r.status === 'completed' ? r.updatedAt : now), current_job: current, failed_job: failed });
+  }
+  db.prepare('delete from ci_runs where project = ? and created_at < ?').run(project, new Date(Date.parse(now) - 60 * 86400000).toISOString());
+  return 'read';
+}
+
+// The pull requests of a project: the open ones and the newest closed ones. The comments are read to count them;
+// their text is not kept.
+export function scanPrs(db, project, now) {
+  let list;
+  try { list = gh(project, ['pr', 'list', '--state', 'all', '--limit', '30', '--json', 'number,headRefName,state,isDraft,comments,title,headRefOid,createdAt,updatedAt,mergedAt']); } catch { return 'read failed'; }
+  // A comment of a bot (a preview link, a dependency note) is not a review. The title of a pull request is kept and
+  // shown. It is the one text in the store that a session wrote for GitHub.
+  const person = (c) => { const who = String(c?.author?.login || ''); return who && !/\[bot\]$|^app\/|^(github-actions|dependabot)$/i.test(who); };
+  for (const p of list) insert(db, 'prs', { project, number: p.number, branch: p.headRefName, state: p.state, draft: Boolean(p.isDraft), comments: Array.isArray(p.comments) ? p.comments.filter(person).length : 0,
+    title: String(p.title || '').replace(/\s+/g, ' ').trim().slice(0, 200), sha: p.headRefOid, created_at: p.createdAt, updated_at: p.updatedAt, merged_at: p.mergedAt || null });
+  db.prepare("delete from prs where project = ? and state != 'OPEN' and updated_at < ?").run(project, new Date(Date.parse(now) - 14 * 86400000).toISOString());
+  return 'read';
+}
+
+// A project with no backlog file can keep its backlog as GitHub Issues: the open issues are its items. The number
+// and the title are kept; the text of an issue is not read.
+export const ISSUES = 'GitHub Issues';
+export function scanIssues(db, project) {
+  const hasFile = BACKLOG_FILES.some((rel) => fs.existsSync(path.join(project, rel)));
+  const drop = () => db.prepare('delete from backlog_items where project = ? and source = ?').run(project, ISSUES);
+  if (hasFile) { drop(); return 'has a file'; }
+  let list;
+  try { list = gh(project, ['issue', 'list', '--state', 'open', '--limit', '50', '--json', 'number,title']); } catch { return 'read failed'; }
+  drop();
+  list.filter((i) => Number.isInteger(i.number)).forEach((i, n) => insert(db, 'backlog_items', { project, source: ISSUES, id: `#${i.number}`, title: String(i.title || '').replace(/\s+/g, ' ').trim().slice(0, 160), detail: '', status: 'open', position: n }));
+  return 'read';
+}
+
+// The usual time of a workflow of a project: the median of its last green runs, in seconds, or null.
+export function usualSeconds(db, project, workflow) {
+  const d = db.prepare("select duration_s from ci_runs where project = ? and workflow = ? and status = 'completed' and conclusion = 'success' order by created_at desc limit 15").all(project, workflow).map((r) => r.duration_s).sort((a, b) => a - b);
+  return d.length >= 3 ? d[Math.floor(d.length / 2)] : null;
+}

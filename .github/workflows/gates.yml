@@ -1,0 +1,22 @@
+name: gates
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Syntax
+        run: for f in src/*.mjs test/*.mjs web/*.js; do node --check "$f"; done; sh -n hooks/report.sh; sh -n bin/control; sh -n bin/install
+      - name: Tests
+        run: node --disable-warning=ExperimentalWarning --test "test/*.test.mjs"
+      - name: Docs stay small
+        run: test "$(wc -l < CLAUDE.md)" -le 200

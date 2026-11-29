@@ -1,0 +1,57 @@
+// The dashboard server. It listens on this Mac only (127.0.0.1), answers GET only, and changes nothing: it reads
+// the store and gives the page and one JSON document.
+import crypto from 'node:crypto';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { openDb } from './db.mjs';
+import { REPO, thresholds } from './paths.mjs';
+import { buildState } from './view.mjs';
+import { startUsage } from './usage.mjs';
+
+export const PORT = 4319;
+const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
+// The six font files of the page (IBM Plex, SIL Open Font License). A fixed list: no part of an address becomes a path.
+const FONTS = new Set(['Sans-Regular', 'Sans-Medium', 'Sans-SemiBold', 'Mono-Regular', 'Mono-Medium', 'Mono-SemiBold'].map((n) => `/fonts/IBMPlex${n}.woff2`));
+const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
+
+// The version of what the browser must have: the three files of the page and this server process. An open page
+// compares it with the version of its first load and loads itself again when it changed, so an update of the
+// control plane reaches a page that is open.
+const STARTED = Date.now();
+export const version = () => crypto.createHash('sha1').update(String(STARTED)).update(Object.values(FILES).map((f) => fs.readFileSync(path.join(REPO, 'web', f[0]))).join('\0')).digest('hex').slice(0, 12);
+
+export function handler(port, dbFile) {
+  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  return (req, res) => {
+    const send = (code, type, body) => { res.writeHead(code, { ...HEADERS, 'Content-Type': type }); res.end(body); };
+    // A page of another site can make a browser call this server by a name that points to 127.0.0.1. The Host
+    // header then has that name, and the server refuses. A cross-site page also cannot read an answer: no CORS header.
+    if (!hosts.has(req.headers.host || '')) return send(403, 'text/plain', 'This address is not served.');
+    if (req.method !== 'GET') return send(405, 'text/plain', 'Only GET.');
+    const url = req.url.split('?')[0];
+    if (url === '/api/state') {
+      let db;
+      try { db = openDb(dbFile); return send(200, 'application/json; charset=utf-8', JSON.stringify({ ...buildState(db, thresholds()), version: version() })); }
+      catch (e) { return send(500, 'application/json; charset=utf-8', JSON.stringify({ error: 'The store cannot be read.' })); }
+      finally { if (db) db.close(); }
+    }
+    if (FONTS.has(url)) { res.writeHead(200, { ...HEADERS, 'Content-Type': 'font/woff2', 'Cache-Control': 'max-age=86400' }); return res.end(fs.readFileSync(path.join(REPO, 'web', url))); }
+    const f = FILES[url];
+    if (!f) return send(404, 'text/plain', 'Not found.');
+    send(200, f[1], fs.readFileSync(path.join(REPO, 'web', f[0])));
+  };
+}
+
+export function serve(port = Number(process.argv[3]) || PORT) {
+  const server = http.createServer(handler(port));
+  // Only the server of the service can read the plan limits from Anthropic, and only when the switch "planLimits" is
+  // true; a preview on another port never does. The read starts AFTER the port is taken: a second server that
+  // cannot take the port ends with no read of the keychain.
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`${new Date().toISOString()} dashboard: http://127.0.0.1:${port}/`);
+    if (port === PORT && !startUsage()) console.log(`${new Date().toISOString()} plan limits: off (the switch "planLimits" in config/thresholds.json)`);
+  });
+  return server;
+}

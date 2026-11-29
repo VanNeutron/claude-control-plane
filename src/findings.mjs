@@ -1,0 +1,110 @@
+// The findings that need no model. Each one has a key; a finding whose condition is false in a scan closes by
+// itself, because the fix is made at the source and not here (spec principle 1).
+import path from 'node:path';
+import { usualSeconds } from './ci.mjs';
+
+const RED = ['failure', 'timed_out', 'startup_failure'];
+
+export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [], ms: 0 }) {
+  const out = []; const add = (project, category, severity, key, title, evidence, fix) => out.push({ key: `${project}|${key}`, project, category, severity, title, evidence, fix });
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  for (const p of all('select * from projects')) {
+    const name = p.name; const P = p.path;
+    const activeHere = all("select id from sessions where project = ? and ended_at is null and last_at > ?", P, new Date(Date.parse(now) - limits.sessionActiveMinutes * 60000).toISOString()).length
+      + all("select name from workstreams where project = ? and ended_at is null and stage != 'lost'", P).length;
+    // Repository
+    for (const w of all('select * from workstreams where project = ? and worktree_left = 1', P))
+      add(P, 'repo', 'cleanup', `worktree-left:${w.worktree}`, `Worktree left behind after ${w.item}`, `${w.worktree} (result: ${w.result})`, `In ${name}: look at the worktree, commit or discard its changes, then run "git worktree remove".`);
+    const liveWt = new Set(all("select worktree from workstreams where project = ? and ended_at is null and stage != 'lost'", P).map((w) => w.worktree));
+    const stray = all('select * from worktrees where project = ? and is_main = 0', P).filter((w) => !liveWt.has(w.path) && !all('select 1 from workstreams where project = ? and worktree = ?', P, w.path).length);
+    // A worktree is in use when a session works in it now, or when its branch got a commit in the last day. A worktree
+    // with no branch (a session made it to compare two states) has no commit time: it is in use while the project has active work.
+    const dayAgo = Date.parse(now) - 86400000; const activeSince = new Date(Date.parse(now) - limits.sessionActiveMinutes * 60000).toISOString();
+    const idle = stray.filter((w) => !all('select 1 from sessions where lower(cwd) = lower(?) and ended_at is null and last_at > ?', w.path, activeSince).length
+      && (w.branch ? !(Date.parse(all('select last_commit_at at from branches where project = ? and name = ?', P, w.branch)[0]?.at) > dayAgo) : !activeHere));
+    if (idle.length) add(P, 'repo', 'cleanup', 'worktrees-stray', `${idle.length} worktree(s) with no active work`, idle.slice(0, 8).map((w) => `${w.path} (${w.branch || 'no branch'}${w.dirty_count ? `, ${w.dirty_count} changed file(s)` : ''})`).join('\n'), `In ${name}: for each worktree, merge or discard its work, then remove it.`);
+    // A branch that is checked out, in the main folder or in a worktree, is in use: a session or a runner works on it. It is not a branch to delete.
+    const merged = all('select name from branches where project = ? and merged = 1 and worktree is null', P);
+    if (merged.length) add(P, 'repo', 'cleanup', 'branches-merged', `${merged.length} merged branch(es) not deleted`, merged.slice(0, 12).map((b) => b.name).join(', '), `In ${name}: delete the merged branches.`);
+    const gone = all('select name from branches where project = ? and upstream_gone = 1 and merged = 0 and worktree is null', P);
+    if (gone.length) add(P, 'repo', 'cleanup', 'branches-gone', `${gone.length} branch(es) whose remote branch is gone`, gone.slice(0, 12).map((b) => b.name).join(', '), `In ${name}: check that each one was merged (a squash merge hides it), then delete it.`);
+    if (p.unpushed_count > 0 && p.remote && !activeHere) add(P, 'repo', 'cleanup', 'unpushed', `${p.unpushed_count} commit(s) on no remote`, `Local branches of ${name} hold commits that GitHub does not have.`, `In ${name}: push the branches that must stay, and delete the rest.`);
+    if (!p.remote) add(P, 'repo', 'cleanup', 'no-remote', 'No remote: this repository has no backup', P, `Decide if ${name} gets a private GitHub repository.`);
+    if (p.dirty_count > 0 && !activeHere) add(P, 'repo', 'cleanup', 'dirty', `${p.dirty_count} changed file(s) in the main folder with no active session`, `Branch ${p.head_branch}`, `In ${name}: commit the changes on a branch, or discard them.`);
+    // CI
+    const newest = {};
+    for (const r of all('select * from ci_runs where project = ? order by created_at desc', P)) {
+      const k = `${r.workflow}|${r.branch}`; if (newest[k]) continue; newest[k] = r;
+      if (r.status === 'completed' && RED.includes(r.conclusion) && r.branch === p.default_branch) {
+        // A scheduled run can be days old. The finding says how old its evidence is, and if the branch moved since.
+        const commits = all('select sha from commits where project = ? order by at desc', P).map((c) => c.sha);
+        const behind = commits.indexOf(r.sha); const days = Math.floor((Date.parse(now) - Date.parse(r.created_at)) / 86400000);
+        // The scan does not fetch. A commit that the local copy does not have is a new one on GitHub when the run is
+        // young, and an old one (more than 50 commits back) when the run is old.
+        const stale = commits.length > 0 && (behind > 0 || (behind < 0 && days >= 2));
+        const age = `${days ? `${days} day(s) old` : 'from today'}${stale ? `; ${r.branch} has ${behind > 0 ? behind : 'more than 50'} newer commit(s), so no run tested the current commit` : ''}`;
+        add(P, 'ci', 'blocking', `ci-red:${r.workflow}`, stale ? `${r.workflow} was red on ${r.branch} at its last run (${age.split(';')[0]})` : `${r.workflow} is red on ${r.branch}`,
+          `Run ${r.run_id} (${r.event}), commit ${String(r.sha).slice(0, 7)}${r.failed_job ? `, failed job: ${r.failed_job}` : ''}\nThe evidence is ${age}.`,
+          stale ? `In ${name}: start ${r.workflow} by hand on ${r.branch} to get a result for the current commit, then fix or revert what is red.` : `In ${name}: read the failed job of run ${r.run_id} and fix or revert.`);
+      }
+      const usual = r.status !== 'completed' ? usualSeconds(db, P, r.workflow) : null;
+      if (usual && r.duration_s > usual * limits.ciHungFactor && r.duration_s > 600)
+        add(P, 'ci', 'cleanup', `ci-slow:${r.run_id}`, `${r.workflow} runs for ${Math.round(r.duration_s / 60)} min; the usual time is ${Math.round(usual / 60)} min`, `Run ${r.run_id} on ${r.branch}${r.current_job ? `, job: ${r.current_job}` : ''}`, `In ${name}: look at run ${r.run_id}; cancel it if it hangs.`);
+    }
+    // Harness: the runner
+    for (const w of all('select * from workstreams where project = ? and blocked = 1', P).filter((w) => all("select 1 from queue_items where project = ? and id = ? and status = 'blocked'", P, w.item).length))
+      add(P, 'harness', 'blocking', `blocked:${w.item}`, `Runner item ${w.item} waits for a decision`, `${w.title || ''}\nThe question is in ${w.blocker_file}`, `Open ${name} in Claude Code and type /runner: the session asks you the question.`);
+    for (const q of all("select * from queue_items where project = ? and status = 'blocked'", P).filter((q) => !out.some((f) => f.key === `${P}|blocked:${q.id}`)))
+      add(P, 'harness', 'blocking', `blocked:${q.id}`, `Runner item ${q.id} is blocked`, `${q.title}\nThe entry is in ${path.join(P, '.runner', 'BLOCKED.md')}`, `Open ${name} in Claude Code and type /runner.`);
+    // A change that waits for the user's merge needs the user, as a blocked item does.
+    for (const q of all("select * from queue_items where project = ? and status = 'waiting'", P)) {
+      const w = all('select * from workstreams where project = ? and item = ? order by started_at desc limit 1', P, q.id)[0];
+      add(P, 'harness', 'blocking', `waiting-merge:${q.id}`, `Runner item ${q.id} waits for your merge`, `${q.title}${w?.branch ? `\nBranch ${w.branch}, ${w.commits || 0} commit(s), ${w.pushed ? 'pushed' : 'not pushed'}` : ''}`, `In ${name}: look at the change and merge it, or open the project in Claude Code and say what must change.`);
+    }
+    for (const w of all("select * from workstreams where project = ? and stage = 'lost'", P))
+      add(P, 'harness', 'cleanup', `lost:${w.name}`, `Runner session of ${w.item} ended with no result`, `Its process is gone and its record has no end. Log: ${w.name}`, `In ${name}: read the log of the session in .runner/logs/.`);
+    // A session that ended with no end event (a crash, a restart) must not wait for ever: 12 hours is the limit.
+    for (const s of all('select * from sessions where project = ? and waiting is not null and ended_at is null and last_at > ?', P, new Date(Date.parse(now) - 12 * 3600000).toISOString()))
+      add(P, 'harness', 'blocking', `waiting:${s.id}`, s.waiting === 'permission_prompt' ? 'A session waits for a permission' : 'A session waits for you', `Session ${s.id.slice(0, 8)} (${s.kind}), since its last event at ${s.last_at}`, `Open the session of ${name} in Claude Code.`);
+    // Backlog
+    const b = backlogs.get(P);
+    if (b?.unreadable) add(P, 'backlog', 'cleanup', 'backlog-format', `The backlog has a format that the control plane cannot read`, b.unreadable, `In ${name}: give each item an id, as in "- **B1. Title.** text".`);
+  }
+  // The control plane itself: a scan with an error, or a scan that is near its limit of 30 seconds.
+  if (scanInfo.errors.length) add('global', 'harness', 'cleanup', 'scan-errors', `The scan of the control plane had ${scanInfo.errors.length} error(s)`, scanInfo.errors.slice(0, 6).join('\n'), 'In the folder of the control plane: run "bin/control scan" and read the errors. A source with an error keeps its old data.');
+  if (scanInfo.ms > limits.scanSlowSeconds * 1000) add('global', 'harness', 'cleanup', 'scan-slow', `The scan of the control plane took ${Math.round(scanInfo.ms / 1000)} seconds; its limit is 30`, 'The dashboard shows the longest steps on the scan time in the header.', 'In the folder of the control plane: find the slow step with "bin/control status".');
+  // The plan limits come from the dashboard server each 10 minutes. Old numbers mean that the read does not work.
+  // With the switch "planLimits" off, the server does not read them: old or no numbers are then no finding.
+  const limitAge = limits.planLimits === true ? all('select max(seen_at) at from limits')[0]?.at : null;
+  if (limitAge && Date.parse(now) - Date.parse(limitAge) > limits.limitsStaleMinutes * 60000) add('global', 'harness', 'cleanup', 'limits-stale', `The plan limits are ${Math.round((Date.parse(now) - Date.parse(limitAge)) / 3600000)} hour(s) old`, 'The dashboard server reads them from Anthropic with the sign-in token of Claude Code. Its log (~/Library/Application Support/claude-control/ca.grunertlabs.claude-control.serve.log) says "plan limits: no token", "refused" or "failed".', 'Open Claude Code one time, so that it renews its sign-in. If the log says "failed" for a long time, Anthropic changed the address: see src/usage.mjs.');
+  // A store that never got the plan limits: the oldest sample tells how long the scan runs.
+  const scanSince = all('select min(at) at from samples')[0]?.at;
+  if (limits.planLimits === true && !limitAge && scanSince && Date.parse(now) - Date.parse(scanSince) > limits.limitsStaleMinutes * 60000) add('global', 'harness', 'cleanup', 'limits-none', 'The plan limits never came', `The scan runs since ${scanSince}, and the store has no plan limits. The dashboard server reads them from Anthropic with the sign-in token of Claude Code. Its log (~/Library/Application Support/claude-control/ca.grunertlabs.claude-control.serve.log) says "plan limits: no token", "refused" or "failed".`, 'Make sure that the dashboard server runs, then open Claude Code one time, so that it renews its sign-in. If the log says "failed" for a long time, Anthropic changed the address: see src/usage.mjs.');
+  // Instructions: sizes
+  for (const f of db.prepare('select * from context_files').all()) {
+    const where = f.project === 'global' ? 'Global' : path.basename(f.project);
+    if (f.kind === 'claude_md' && f.lines > limits.claudeMdLines) add(f.project, 'instructions', 'cleanup', `size:${f.path}`, `${where} ${f.path} has ${f.lines} lines; the guide is ${limits.claudeMdLines}`, `${f.lines} lines and ${f.bytes} bytes, with its imports`, 'Move detail to a skill or a rule file that loads on demand.');
+    if (f.kind === 'memory' && (f.lines > limits.memoryMdLines || f.bytes > limits.memoryMdBytes)) add(f.project, 'instructions', 'cleanup', `size:${f.path}`, `${where} MEMORY.md has ${f.lines} lines; lines after ${limits.memoryMdLines} do not load`, `${f.lines} lines and ${f.bytes} bytes`, 'Ask Claude to consolidate the memory of this project.');
+  }
+  return out;
+}
+
+// Write the findings of this scan: a new one opens, a known one stays with its first time, the others close.
+// It gives the findings that opened in this scan: new ones, and closed ones that open again.
+export function saveFindings(db, now, found) {
+  const keys = new Set(); const opened = [];
+  for (const f of found) {
+    keys.add(f.key);
+    const old = db.prepare('select closed_at from findings where key = ?').get(f.key);
+    if (!old || old.closed_at) opened.push(f);
+    db.prepare(`insert into findings (key, project, category, severity, title, evidence, fix, first_seen, last_seen) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(key) do update set severity = excluded.severity, title = excluded.title, evidence = excluded.evidence, fix = excluded.fix, last_seen = excluded.last_seen,
+      first_seen = case when findings.closed_at is null then findings.first_seen else excluded.first_seen end, closed_at = null`)
+      .run(f.key, f.project, f.category, f.severity, f.title, f.evidence, f.fix, now, now);
+  }
+  for (const row of db.prepare('select id, key from findings where closed_at is null').all()) if (!keys.has(row.key)) {
+    db.prepare('update findings set closed_at = ? where key = ?').run(now, row.key);
+    db.prepare('delete from claims where finding_id = ?').run(row.id); // a finding that opens again later is not in work
+  }
+  return opened;
+}

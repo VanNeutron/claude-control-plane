@@ -1,0 +1,112 @@
+# Claude Code control plane
+
+A read-only local dashboard over all Claude Code work on one Mac. It shows each project, each main session and subagent, each headless runner, the backlogs, git, CI, the load of the Mac and, if you turn it on, the limits of your Claude plan. A launchd job scans the Mac each 30 seconds with no model call and writes names and numbers into one SQLite file. A session hook logs the names and times of session events. Findings (repo, CI, runner, instructions, backlog, harness) open and close by themselves when their condition changes. A blocking finding gives one macOS notification. The dashboard is at http://127.0.0.1:4319/. It uses no npm package.
+
+<!-- screenshot -->
+
+`control-plane-spec.md` is the design. `docs/specs/` has the detail of the store, the scan and the audit.
+
+## What it warns about
+
+| Category | Finding | Priority |
+|---|---|---|
+| repo | A `.env` file in a project (or one folder below) that git does not ignore. The file is never opened | 1, now |
+| repo | A worktree that a runner left behind; worktrees with no active work; merged branches that are not deleted; branches whose remote branch is gone; commits on no remote; no remote at all; changed files with no active session | 3, clean-up |
+| ci | The newest run of a workflow on the default branch is red. The finding says how old the evidence is | 1, now |
+| ci | A run that takes more than twice its usual time and more than 10 minutes | 3, clean-up |
+| harness | A runner item that is blocked on a question; a session that waits for a permission or for your input | 1, now |
+| harness | A runner item whose change waits for your merge | 2, today |
+| harness | A runner session that ended with no result; a scan with errors; a scan that takes more than 20 seconds; plan limits that are old or never came (only with `planLimits` on) | 3, clean-up |
+| backlog | A backlog file in a format that the parser cannot read | 3, clean-up |
+| instructions | A CLAUDE.md over 200 lines with its imports; a MEMORY.md over 200 lines or 25 KB; a path in backticks in an instruction file that is not on the disk; an audit finding (two rules that conflict, a duplicate rule, a rule that names a thing that is gone); no audit result for 9 days | 3, clean-up |
+
+A priority 1 finding gives one macOS notification, except a session that waits (Claude Code notifies for that itself). Each finding has a "Copy for Claude Code" button: a prompt with the evidence and the suggested fix. The control plane never fixes a thing itself.
+
+The runner panels read the files that a runner skill writes in `.runner/` of a project (`control-plane-spec.md`, section 3). With no such files, those panels stay empty.
+
+## Requirements
+
+- macOS (it uses launchd, `ps`, `osascript` and, if you turn it on, the keychain).
+- Node.js 26 or later, with `node:sqlite`. `bin/control` looks for `node` in the Homebrew folders and in `PATH`.
+- `jq` at `/usr/bin/jq` (macOS 15 and later have it). For another path, set `CONTROL_JQ_BIN` in the `env` of `~/.claude/settings.json`.
+- The GitHub CLI `gh`, signed in. The default path is `/opt/homebrew/bin/gh` (`ghPath`).
+- Claude Code. The audit uses the `claude` command at `~/.local/bin/claude`.
+- Your projects as git repositories directly in one parent folder. The default is `~/Projects` (`projectsDir`).
+
+## Install
+
+1. Clone this repository and set `projectsDir` and `ghPath` in `config/thresholds.json` if your values differ. Set `runnerTargetGb` and `runnerCeilingGb` for the memory of your Mac.
+2. Run `bin/install`. It installs two launchd agents of your user: the scan (about each 30 seconds) and the dashboard server. They run the code of this folder, so keep this folder on `main`. The labels are `ca.grunertlabs.claude-control.scan` and `ca.grunertlabs.claude-control.serve`; to use your own labels, change the two lines `SCAN=` and `SERVE=` in `bin/install` before you run it.
+3. Add the session hook to `~/.claude/settings.json`. Replace `/path/to/claude-control-plane` with the folder of this repository. Each event needs one entry:
+
+```json
+{
+  "hooks": {
+    "SessionStart":  [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "SessionEnd":    [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "Stop":          [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "StopFailure":   [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "SubagentStop":  [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "PreCompact":    [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "PostCompact":   [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "Notification":  [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }],
+    "PostToolUse":   [{ "hooks": [{ "type": "command", "command": "/path/to/claude-control-plane/hooks/report.sh", "async": true, "timeout": 5 }] }]
+  }
+}
+```
+
+Merge these entries with the hooks that you have. Check the event names against the current hooks page of the Claude Code docs.
+
+4. Optional: the status line helper writes the plan limits that the terminal status line of Claude Code reports, with no keychain read and no network call. Put it before your own status line command:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "input=$(cat); printf '%s' \"$input\" | /path/to/claude-control-plane/hooks/limits.sh; printf '%s' \"$input\" | your-status-line-command"
+  }
+}
+```
+
+5. Open http://127.0.0.1:4319/.
+
+## Remove
+
+1. `bin/install remove` stops the scan and the dashboard server and removes the two agents.
+2. Remove the hook entries and the status line helper from `~/.claude/settings.json`.
+3. Delete `~/Library/Application Support/claude-control/` to remove the data.
+
+## What it stores, and where
+
+All data is in `~/Library/Application Support/claude-control/` (folder mode 700, files mode 600), in no git repository: `control.db` (the store), `events.jsonl` (the hook lines), `limits.json`, `audit.json`, and the logs of the two agents and of the audit. The store holds names and numbers only: no prompt, no answer, no command text, no file content and no file path of a session. It does hold branch names, commit subjects, workflow and job names, and the titles of pull requests, issues and backlog items. `docs/specs/phase-2-store-and-scan.md` lists each field. The scan never opens a folder named `reference` in the projects folder (`NEVER_OPEN` in `src/paths.mjs`).
+
+## Know this before you install
+
+- **A hook runs in each Claude Code session.** It is async, has a time limit of 5 seconds and exits 0 on each error, so it cannot stop a session. It appends one line with names and times.
+- **Plan limits from Anthropic: off by default.** With `"planLimits": { "value": true }` in `config/thresholds.json`, the dashboard server reads the Claude Code sign-in token from the macOS keychain (item `Claude Code-credentials`) and sends it each 10 minutes to `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API. Anthropic can change it or stop it at any time, and its use can be outside of what Anthropic supports. The token stays in the memory of the server: it is in no file, no log and no table, and it goes to that one address only. The server never renews it. While the switch is off, the server makes no keychain read and no request (test USAGE-5), and the header shows "plan limits: not configured". The status line helper and `bin/control limits` are ways to get the limits with no token.
+- **The audit starts `claude -p` runs by itself, and each run uses your plan usage.** With `"audit": { "value": true }`, the scan starts one read-only run for a project when its instruction files changed and one time each week, at most one run each 10 minutes. The default of this public version is **off**. `bin/control audit <project>` (or `global`) runs one audit by hand also when the switch is off.
+- **The dashboard has no sign-in.** It binds to 127.0.0.1 and refuses each other host name, but each local process and each user of the Mac can read it. It shows project names, branch names, titles and the resume command of each session.
+- **It reads GitHub with your `gh` sign-in**, read only, each 10 minutes for a project with no work and each scan while a run is active.
+
+## Limits and status
+
+This is one person's tool for one Mac. It is not supported, and it can change with no notice. It is tested on macOS with Node 26 only.
+
+- A few values are in the code, not in `config/thresholds.json`: the port 4319 (`src/server.mjs`), the data folder (`src/paths.mjs`), the `claude` path (`src/audit-run.mjs`, or the environment variable `CONTROL_CLAUDE_BIN`, which launchd does not pass), the folders that the scan never opens (`NEVER_OPEN`), and the Node.js folders in `bin/control`. The hooks take `jq` from `CONTROL_JQ_BIN`, because a hook needs `jq` to read the config file.
+- The context fill of a session uses the window size in `contextWindowByModel`; a model that is not in the list gets the default of 200,000 tokens.
+- The backlog parser knows three formats (`src/backlog.mjs`).
+
+## Development
+
+```bash
+node --disable-warning=ExperimentalWarning --test "test/*.test.mjs"   # all tests; no test starts the real claude, reads the keychain or binds port 4319
+bin/control serve 4320   # a second dashboard on another port (it never reads the plan limits)
+bin/control status       # what the store holds
+```
+
+After a change of `src/server.mjs` or `src/view.mjs`, start the installed server again: `launchctl kickstart -k gui/$(id -u)/ca.grunertlabs.claude-control.serve`. A change in `web/` needs only a reload of the page.
+
+## Licence
+
+MIT, see `LICENSE`. The IBM Plex fonts in `web/fonts/` are under the SIL Open Font License, see `web/fonts/LICENSE.txt`.

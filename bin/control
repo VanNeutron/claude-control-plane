@@ -1,0 +1,4 @@
+#!/bin/sh
+# The commands of the control plane: scan, status. Read README.md.
+export PATH="/opt/homebrew/opt/node/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+exec node --disable-warning=ExperimentalWarning "$(dirname "$0")/../src/cli.mjs" "$@"

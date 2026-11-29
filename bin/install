@@ -1,0 +1,37 @@
+#!/bin/sh
+# Install or remove the two background jobs of the control plane (launchd agents of the user).
+#   bin/install          start the scan each 30 seconds and the dashboard server, also after a login
+#   bin/install remove   stop them and remove the agents
+# The session hook is not installed here: it is one entry for each event in ~/.claude/settings.json (README.md, "Install").
+# The launchd labels are the two lines below; change both to use your own labels.
+set -e
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+DATA="$HOME/Library/Application Support/claude-control"
+AGENTS="$HOME/Library/LaunchAgents"
+SCAN=ca.grunertlabs.claude-control.scan
+SERVE=ca.grunertlabs.claude-control.serve
+for label in $SCAN $SERVE; do launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true; done
+if [ "$1" = remove ]; then rm -f "$AGENTS/$SCAN.plist" "$AGENTS/$SERVE.plist"; echo "Removed. The data stays in: $DATA"; exit 0; fi
+mkdir -p "$DATA" "$AGENTS"; chmod 700 "$DATA"
+# $1 label, $2 command of bin/control, $3 the keys that differ
+agent() {
+  cat > "$AGENTS/$1.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$1</string>
+  <key>ProgramArguments</key><array><string>$REPO/bin/control</string>$2</array>
+  $3
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>StandardOutPath</key><string>$DATA/$1.log</string>
+  <key>StandardErrorPath</key><string>$DATA/$1.log</string>
+</dict></plist>
+PLIST
+  launchctl bootstrap "gui/$(id -u)" "$AGENTS/$1.plist"
+}
+# launchd counts the interval from the END of a scan (measured 2026-11-28: each gap was the scan time plus 30.2 seconds).
+# A scan takes 6 to 13 seconds, so 20 seconds gives a start about each 30 seconds.
+agent $SCAN "<string>scan</string><string>--quiet</string>" "<key>StartInterval</key><integer>20</integer><key>RunAtLoad</key><true/>"
+agent $SERVE "<string>serve</string>" "<key>KeepAlive</key><true/><key>RunAtLoad</key><true/>"
+echo "Installed. The scan runs about each 30 seconds. The dashboard is at http://127.0.0.1:4319/ (this Mac only)."

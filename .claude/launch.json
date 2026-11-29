@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "dashboard", "runtimeExecutable": "bin/control", "runtimeArgs": ["serve", "4320"], "port": 4320 }
+  ]
+}
