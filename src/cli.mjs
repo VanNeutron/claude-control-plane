@@ -2,6 +2,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { openDb, getMeta } from './db.mjs';
 import { scan } from './scan.mjs';
+import { GIT_SAFE } from './git.mjs';
 
 const [cmd, flag] = process.argv.slice(2);
 if (cmd === 'scan') {
@@ -35,7 +36,7 @@ if (cmd === 'scan') {
   const id = Number(String(flag || '').replace(/^F-/i, '')); const prAt = process.argv.indexOf('--pr'); const pr = prAt > 0 ? Number(process.argv[prAt + 1]) : null;
   const db = openDb(); const f = Number.isInteger(id) && db.prepare('select id, title, closed_at from findings where id = ?').get(id);
   // The store keeps the project of the claim, and only a project that the scan knows: not the folder of the moment.
-  let root = ''; try { root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not in a repository */ }
+  let root = ''; try { root = execFileSync('git', [...GIT_SAFE, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not in a repository */ }
   const project = root && (db.prepare('select path from projects where path = ?').get(root)?.path || db.prepare('select project from worktrees where path = ?').get(root)?.project);
   const fail = (text) => { console.log(text); process.exitCode = 1; };
   if (!f) fail(`No finding ${flag}. Use the id from the text that the dashboard copied, for example F-12.`);

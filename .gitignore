@@ -1,5 +1,6 @@
 .DS_Store
 .env
+config/local.json
 node_modules/
 .runner/
 *.db

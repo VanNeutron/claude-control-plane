@@ -13,6 +13,9 @@ export function machine() {
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   process.env.CONTROL_PROJECTS_DIR = dirs.projects; process.env.CONTROL_CLAUDE_DIR = dirs.claude; process.env.CONTROL_DATA_DIR = dirs.data;
   process.env.CONTROL_GH_BIN = '/usr/bin/false';
+  // A local config of the test machine, so that the config/local.json of a developer does not change a test.
+  process.env.CONTROL_LOCAL_CONFIG = path.join(root, 'local.json');
+  fs.writeFileSync(process.env.CONTROL_LOCAL_CONFIG, JSON.stringify({ neverOpen: ['reference'] }));
   return dirs;
 }
 export const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };

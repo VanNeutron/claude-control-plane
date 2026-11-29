@@ -1,9 +1,10 @@
 {
   "projectsDir": { "value": "~/Projects", "source": "setting: the one folder that holds each project as a git repository directly below it; \"~/\" is the home folder", "checked": "2026-11-29" },
   "ghPath": { "value": "/opt/homebrew/bin/gh", "source": "setting: the full path of the GitHub CLI; the launchd agent has no Homebrew folder in its PATH", "checked": "2026-11-29" },
+  "neverOpen": { "value": [], "source": "setting: names of folders directly in the projects folder that the scan and the audit never open (for example a folder of reference material with private data)", "checked": "2026-11-29" },
   "planLimits": { "value": false, "source": "setting: true makes the dashboard server read the Claude Code sign-in token from the macOS keychain and ask an undocumented Anthropic address for the plan limits each 10 minutes (README, \"Know this before you install\")", "checked": "2026-11-29" },
   "claudeMdLines": { "value": 200, "source": "https://code.claude.com/docs/en/memory", "checked": "2026-11-28" },
-  "contextWindowByModel": { "value": { "claude-fable-5-2": 1000000 }, "source": "the Context panel of the desktop app showed 156.2K / 1M for a claude-fable-5-2 session; a model that is not in this list has the default window", "checked": "2026-11-28" },
+  "contextWindowByModel": { "value": { "claude-fable-5-2": 1000000 }, "source": "setting: the context window in tokens of a model with a window that is not the default; check the model docs. A model that is not in this list has the default window", "checked": "2026-11-28" },
   "memoryMdLines": { "value": 200, "source": "https://code.claude.com/docs/en/memory", "checked": "2026-11-28" },
   "memoryMdBytes": { "value": 25000, "source": "https://code.claude.com/docs/en/memory", "checked": "2026-11-28" },
   "contextWindowTokens": { "value": 200000, "source": "default window of a session; a 1M session shows a lower fill than its true one", "checked": "2026-11-28" },
@@ -18,7 +19,7 @@
   "memLevels": { "value": [85, 93], "source": "design: the yellow and the red level of the memory of the Mac in percent; the ring in the header and the machine panel use them", "checked": "2026-11-29" },
   "cpuLevels": { "value": [75, 90], "source": "design: the yellow and the red level of the CPU of the Mac in percent", "checked": "2026-11-29" },
   "planLevels": { "value": [75, 90], "source": "design: the yellow and the red level of a limit of the plan in percent, because a limit that is half used is normal", "checked": "2026-11-29" },
-  "runnerTargetGb": { "value": 11, "source": "setting: the memory target of all runner processes together on a Mac with 16 GB; change it for your Mac", "checked": "2026-11-29" },
-  "runnerCeilingGb": { "value": 13, "source": "setting: the hard memory ceiling of all runner processes together on a Mac with 16 GB; change it for your Mac", "checked": "2026-11-29" },
+  "runnerTargetGb": { "value": 11, "source": "setting: the memory target in GB of all runner processes together. The default is an example for a 16 GB Mac; set your own", "checked": "2026-11-29" },
+  "runnerCeilingGb": { "value": 13, "source": "setting: the memory ceiling in GB of all runner processes together. The default is an example for a 16 GB Mac; set your own", "checked": "2026-11-29" },
   "sessionActiveMinutes": { "value": 30, "source": "design: a session with no event for this time is idle", "checked": "2026-11-28" }
 }

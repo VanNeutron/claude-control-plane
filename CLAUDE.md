@@ -24,9 +24,9 @@ node --disable-warning=ExperimentalWarning --test --test-name-pattern "SCAN-2" "
 
 ## Code
 
-`src/scan.mjs` calls one module for each source (`git`, `runner`, `sessions`, `machine`, `ci`, `backlog`, `context`, `limits`, `audit`), then `findings`. Each module writes its own tables in the one SQLite file (`src/db.mjs` has the schema). `src/view.mjs` makes the one JSON document of the dashboard from the store, `src/server.mjs` serves it with the files of `web/`, and `web/app.js` draws it. A test makes a whole machine in a temporary folder (`test/helpers.mjs`): the environment variables `CONTROL_PROJECTS_DIR`, `CONTROL_CLAUDE_DIR`, `CONTROL_DATA_DIR` and `CONTROL_GH_BIN` point the code at it. No test may start the real `claude`, read the real keychain, or bind port 4319.
+`src/scan.mjs` calls one module for each source (`git`, `runner`, `sessions`, `machine`, `ci`, `backlog`, `context`, `limits`, `audit`), then `findings`. Each module writes its own tables in the one SQLite file (`src/db.mjs` has the schema). `src/view.mjs` makes the one JSON document of the dashboard from the store, `src/server.mjs` serves it with the files of `web/`, and `web/app.js` draws it. A test makes a whole machine in a temporary folder (`test/helpers.mjs`): the environment variables `CONTROL_PROJECTS_DIR`, `CONTROL_CLAUDE_DIR`, `CONTROL_DATA_DIR` and `CONTROL_GH_BIN` point the code at it. No test may start the real `claude`, read the real keychain, run `bin/install` without `--print`, or bind port 4319. Each git call uses `GIT_SAFE` (`src/git.mjs`).
 
-All settings and limits are in `config/thresholds.json`, each with its source and the date of the last check.
+All settings and limits are in `config/thresholds.json`, each with its source and the date of the last check. A user puts own values in `config/local.json` (gitignored); `thresholds()` in `src/paths.mjs` merges it. Tests set `CONTROL_LOCAL_CONFIG` to a file of the test machine.
 
 **The plan limits from Anthropic are off by default** (`planLimits` in `config/thresholds.json`). When the switch is on, `src/usage.mjs` holds the sign-in token of Claude Code in the memory of the dashboard server and asks one fixed address each 10 minutes. The token is never written and never renewed (`docs/specs/phase-2-store-and-scan.md`, section 4, rule 9; tests USAGE-1 to USAGE-5). Do not add a network call, and do not change the default of a switch, without the explicit yes of the maintainer.
 
@@ -44,7 +44,7 @@ All settings and limits are in `config/thresholds.json`, each with its source an
 
 ## Limits of this project
 
-- A folder in `NEVER_OPEN` (`src/paths.mjs`) can hold private data. The scan and the audit must never open it or copy its content.
+- A folder of `neverOpen` (the config) can hold private data. The scan and the audit must never open it or copy its content.
 - The page writes each text of the store with `textContent`, never as markup, and has no inline style. DASH-3 keeps that true.
 - The style follows `docs/hmi-style-guide.md`. DASH-10 fails on a colour that the guide does not list.
 - This project monitors itself. Keep this file below 200 lines (CI checks it).

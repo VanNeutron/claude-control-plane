@@ -22,8 +22,8 @@ One measured run of a small project: 30.5 seconds, 91762 input tokens (49632 fro
 - The switch `audit` in `config/thresholds.json` (false by default) must be true for the scan to start a run.
 
 ### The run
-- `claude -p` with the prompt of `config/audit-prompt.md`, the Read tool only (no Bash, no Write, no Edit, no web, no subagent, no MCP server), `--restricted`, the folders of the project and of the global files as its only folders, JSON output, and a time limit of 5 minutes. Verify each flag with `claude --help` of the installed version.
-- The prompt names the instruction files to read. It forbids `reference/`, `~/.claude/projects/` and each `.env` file, and it asks for the findings as JSON in the form of section 3, with no text of a rule.
+- `claude -p` with the prompt of `config/audit-prompt.md`, the Read tool only (no Bash, no Write, no Edit, no web, no subagent, no MCP server), `--restricted`, the folders of the project and of the global files as its only folders (a folder that holds `~/.claude/projects`, as a plain `~/.claude` does, gets a deny rule for it), JSON output, and a time limit of 5 minutes. Verify each flag with `claude --help` of the installed version.
+- The prompt names the instruction files to read. It forbids the folders of `neverOpen`, `~/.claude/projects/` and each `.env` file, and it asks for the findings as JSON in the form of section 3, with no text of a rule.
 - A key of a paid account in the environment (`ANTHROPIC_API_KEY` and similar) is removed for the run: the run uses the sign-in of the plan only.
 - The command takes only the findings of the answer, replaces the findings of this project in the result file, and sets `at`. It keeps for each run, in the store: the project, the time, the seconds, the token counts and the result (ok, failed, refused). No text of the answer.
 - A run that fails (not signed in, the limit of the plan, a time-out) leaves the result file as it is. The project is due again after one hour, not at the next scan.
@@ -64,7 +64,7 @@ The reader:
 The run, each with a fake `claude` command in the test:
 8. A project whose instruction file changed 11 minutes ago is due; one that changed 5 minutes ago is not; one with an audit of 8 days ago is due; one with an audit of 2 days ago and no change is not.
 9. With an active runner, with a lock of a live process, or with `audit` false, the scan starts no run.
-10. The command line of the run has no tool that can write, run a command or use the network, and no folder of `reference/` or of `~/.claude/projects/`.
+10. The command line of the run has no tool that can write, run a command or use the network, and no folder of `neverOpen` or of `~/.claude/projects/`.
 11. The answer of the fake command with one finding for project A replaces the findings of A in the result file and keeps those of project B.
 12. An answer that is not JSON, an exit with an error, or a time-out leaves the result file as it is, makes the project due again only after one hour, and gives no error of the scan.
 13. The secret in the answer text outside the findings is not in the result file and not in the store. The store has the seconds and the token counts of the run.

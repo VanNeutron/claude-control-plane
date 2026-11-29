@@ -11,7 +11,7 @@ jq="${CONTROL_JQ_BIN:-/usr/bin/jq}"
 # command of the session is at this moment, and not a folder below the root: such a folder can have the name of a
 # customer. A session that did not start in a repository gives no folder.
 dir=""
-[ -n "${CLAUDE_PROJECT_DIR:-}" ] && dir=$(/usr/bin/git -C "$CLAUDE_PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null)
+[ -n "${CLAUDE_PROJECT_DIR:-}" ] && dir=$(/usr/bin/git -c core.fsmonitor=false -C "$CLAUDE_PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null)
 line=$("$jq" -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg dir "$dir" \
   '{at: $at, event: .hook_event_name, session_id, dir: $dir, permission_mode, tool: .tool_name, agent_type, notification_type, source, reason, trigger}
    | with_entries(select(.value != null and .value != "" and (.value | type) == "string"))' 2>/dev/null) || exit 0

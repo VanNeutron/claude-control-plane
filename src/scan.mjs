@@ -61,7 +61,7 @@ export function scan({ db: given, ci = true, limits: override = {} } = {}) {
       step(`context ${path.basename(p)}`, () => scanContext(db, p, now));
     }
     step('context global', () => scanContext(db, 'global', now));
-    const audit = step('audit', () => auditFindings(db, projects, errors), false);
+    const audit = step('audit', () => auditFindings(db, projects, errors, limits), false);
     if (step('events', () => ingestEvents(db, worktreeMap)) !== undefined) dropTaken();
     step('transcripts', () => scanTranscripts(db, worktreeMap));
     step('subagents', () => scanSubagents(db));
@@ -69,7 +69,7 @@ export function scan({ db: given, ci = true, limits: override = {} } = {}) {
     step('limits', () => scanLimits(db));
     step('machine', () => sampleMachine(db, now, runnerPids, limits.sampleKeepDays));
     // GitHub can be slow. The scan has 30 seconds (spec section 4, rule 10): after 20, the other projects wait for the next scan.
-    const idle = { left: 2 }; // two reads of a project with no work in one scan: 12 projects are read in 3 minutes, not in one scan of 20 seconds
+    const idle = { left: 2 }; // at most two reads of projects with no work in one scan, so that the reads of many idle projects spread over several scans
     if (ci) for (const p of projects) { if (Date.now() - t0 > 20000) { errors.push('ci: no time left in this scan'); break; } step(`ci ${path.basename(p)}`, () => scanCi(db, p, now, limits.ciIdleMinutes, idle), false); }
     const opened = step('findings', () => saveFindings(db, now, [...makeFindings(db, now, limits, backlogs, { errors: errors.filter((e) => !e.startsWith('ci: no time left')), ms: Date.now() - t0 }), ...(audit || [])]));
     // The five longest steps of this scan, to see where the time goes (names and numbers).

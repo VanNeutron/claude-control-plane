@@ -2,7 +2,7 @@
 // the files to count them and stores no text of them.
 import fs from 'node:fs';
 import path from 'node:path';
-import { claudeDir, projectsDir, NEVER_OPEN } from './paths.mjs';
+import { claudeDir, projectsDir, neverOpen } from './paths.mjs';
 import { replaceRows, insert } from './db.mjs';
 
 const size = (p) => { try { const t = fs.readFileSync(p, 'utf8'); return { lines: t.split('\n').length - (t.endsWith('\n') ? 1 : 0), bytes: Buffer.byteLength(t), text: t }; } catch { return null; } };
@@ -11,7 +11,7 @@ const mdIn = (dir) => { try { return fs.readdirSync(dir, { recursive: true }).fi
 // A CLAUDE.md with each file that it imports with "@path" (at most four hops, as Claude Code does): the total counts.
 export function withImports(file, depth = 0, seen = new Set()) {
   // An import that points into a folder that the scan never opens is not followed (spec section 4, rule 4).
-  if (NEVER_OPEN.some((n) => file === path.join(projectsDir(), n) || file.startsWith(`${path.join(projectsDir(), n)}/`))) return { lines: 0, bytes: 0, files: 0 };
+  if (neverOpen().some((n) => file === path.join(projectsDir(), n) || file.startsWith(`${path.join(projectsDir(), n)}/`))) return { lines: 0, bytes: 0, files: 0 };
   const s = size(file);
   if (!s || seen.has(file)) return { lines: 0, bytes: 0, files: 0 };
   seen.add(file);

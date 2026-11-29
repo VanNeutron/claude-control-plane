@@ -12,7 +12,7 @@ A read-only local dashboard over all Claude Code work on one Mac. It shows each 
 |---|---|---|
 | repo | A `.env` file in a project (or one folder below) that git does not ignore. The file is never opened | 1, now |
 | repo | A worktree that a runner left behind; worktrees with no active work; merged branches that are not deleted; branches whose remote branch is gone; commits on no remote; no remote at all; changed files with no active session | 3, clean-up |
-| ci | The newest run of a workflow on the default branch is red. The finding says how old the evidence is | 1, now |
+| ci | The newest run of a workflow on the default branch is red (a pull request run never counts as a run of the default branch). The finding says how old the evidence is | 1, now |
 | ci | A run that takes more than twice its usual time and more than 10 minutes | 3, clean-up |
 | harness | A runner item that is blocked on a question; a session that waits for a permission or for your input | 1, now |
 | harness | A runner item whose change waits for your merge | 2, today |
@@ -27,7 +27,7 @@ The runner panels read the files that a runner skill writes in `.runner/` of a p
 ## Requirements
 
 - macOS (it uses launchd, `ps`, `osascript` and, if you turn it on, the keychain).
-- Node.js 26 or later, with `node:sqlite`. `bin/control` looks for `node` in the Homebrew folders and in `PATH`.
+- Node.js 26 or later, with `node:sqlite`, as `node` in the `PATH` of your shell. `bin/install` checks the version and gives the folder of that `node` to the launchd agents, so Node.js from nodejs.org, Homebrew, nvm or Volta works. If you change your Node.js later, run `bin/install` again.
 - `jq` at `/usr/bin/jq` (macOS 15 and later have it). For another path, set `CONTROL_JQ_BIN` in the `env` of `~/.claude/settings.json`.
 - The GitHub CLI `gh`, signed in. The default path is `/opt/homebrew/bin/gh` (`ghPath`).
 - Claude Code. The audit uses the `claude` command at `~/.local/bin/claude`.
@@ -35,8 +35,14 @@ The runner panels read the files that a runner skill writes in `.runner/` of a p
 
 ## Install
 
-1. Clone this repository and set `projectsDir` and `ghPath` in `config/thresholds.json` if your values differ. Set `runnerTargetGb` and `runnerCeilingGb` for the memory of your Mac.
-2. Run `bin/install`. It installs two launchd agents of your user: the scan (about each 30 seconds) and the dashboard server. They run the code of this folder, so keep this folder on `main`. The labels are `ca.grunertlabs.claude-control.scan` and `ca.grunertlabs.claude-control.serve`; to use your own labels, change the two lines `SCAN=` and `SERVE=` in `bin/install` before you run it.
+1. Clone this repository. Put your own settings in `config/local.json` (git ignores this file). Its values go over the defaults in `config/thresholds.json`. For example:
+
+```json
+{ "projectsDir": "~/Code", "ghPath": "/usr/local/bin/gh", "neverOpen": ["client-files"], "runnerTargetGb": 20, "runnerCeilingGb": 24, "planLimits": false, "audit": false }
+```
+
+   `neverOpen` names folders in the projects folder that the scan and the audit never open; it is empty by default. The memory defaults (11 and 13 GB) are an example for a 16 GB Mac; set your own.
+2. Run `bin/install --print` to see the two agent files, then `bin/install`. It installs two launchd agents of your user: the scan (about each 30 seconds) and the dashboard server. They run the code of this folder, so keep this folder on `main`. The labels are `ca.grunertlabs.claude-control.scan` and `ca.grunertlabs.claude-control.serve`; to use your own labels, change the two lines `SCAN=` and `SERVE=` in `bin/install` before you run it.
 3. Add the session hook to `~/.claude/settings.json`. Replace `/path/to/claude-control-plane` with the folder of this repository. Each event needs one entry:
 
 ```json
@@ -79,21 +85,23 @@ Merge these entries with the hooks that you have. Check the event names against 
 
 ## What it stores, and where
 
-All data is in `~/Library/Application Support/claude-control/` (folder mode 700, files mode 600), in no git repository: `control.db` (the store), `events.jsonl` (the hook lines), `limits.json`, `audit.json`, and the logs of the two agents and of the audit. The store holds names and numbers only: no prompt, no answer, no command text, no file content and no file path of a session. It does hold branch names, commit subjects, workflow and job names, and the titles of pull requests, issues and backlog items. `docs/specs/phase-2-store-and-scan.md` lists each field. The scan never opens a folder named `reference` in the projects folder (`NEVER_OPEN` in `src/paths.mjs`).
+All data is in `~/Library/Application Support/claude-control/` (folder mode 700, files mode 600), in no git repository: `control.db` (the store), `events.jsonl` (the hook lines), `limits.json`, `audit.json`, and the logs of the two agents and of the audit. The store holds names and numbers only: no prompt, no answer, no command text, no file content and no file path of a session. It does hold branch names, commit subjects, workflow and job names, and the titles of pull requests, issues and backlog items. `docs/specs/phase-2-store-and-scan.md` lists each field. The scan never opens a folder of `neverOpen` in the projects folder.
 
 ## Know this before you install
 
 - **A hook runs in each Claude Code session.** It is async, has a time limit of 5 seconds and exits 0 on each error, so it cannot stop a session. It appends one line with names and times.
-- **Plan limits from Anthropic: off by default.** With `"planLimits": { "value": true }` in `config/thresholds.json`, the dashboard server reads the Claude Code sign-in token from the macOS keychain (item `Claude Code-credentials`) and sends it each 10 minutes to `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API. Anthropic can change it or stop it at any time, and its use can be outside of what Anthropic supports. The token stays in the memory of the server: it is in no file, no log and no table, and it goes to that one address only. The server never renews it. While the switch is off, the server makes no keychain read and no request (test USAGE-5), and the header shows "plan limits: not configured". The status line helper and `bin/control limits` are ways to get the limits with no token.
-- **The audit starts `claude -p` runs by itself, and each run uses your plan usage.** With `"audit": { "value": true }`, the scan starts one read-only run for a project when its instruction files changed and one time each week, at most one run each 10 minutes. The default of this public version is **off**. `bin/control audit <project>` (or `global`) runs one audit by hand also when the switch is off.
+- **Plan limits from Anthropic: off by default.** With `"planLimits": true` in `config/local.json`, the dashboard server reads the Claude Code sign-in token from the macOS keychain (item `Claude Code-credentials`) and sends it each 10 minutes to `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API. Anthropic can change it or stop it at any time, and its use can be outside of what Anthropic supports. The token stays in the memory of the server: it is in no file, no log and no table, and it goes to that one address only. The server never renews it. While the switch is off, the server makes no keychain read and no request (test USAGE-5), and the header shows "plan limits: not configured". The status line helper and `bin/control limits` are ways to get the limits with no token.
+- **The audit starts `claude -p` runs by itself, and each run uses your plan usage.** With `"audit": true` in `config/local.json`, the scan starts one read-only run for a project when its instruction files changed and one time each week, at most one run each 10 minutes. The default of this public version is **off**. `bin/control audit <project>` (or `global`) runs one audit by hand also when the switch is off.
 - **The dashboard has no sign-in.** It binds to 127.0.0.1 and refuses each other host name, but each local process and each user of the Mac can read it. It shows project names, branch names, titles and the resume command of each session.
+- **Text that an outsider can set reaches the copied prompt.** The names of workflows and jobs, and the branch names and titles of pull requests, come from GitHub. The "Copy for Claude Code" prompt marks the text of a finding as data, but read what you paste. The copied resume command puts the folder in single quotes.
+- **It runs git each 30 seconds in each repository of the projects folder.** Each call turns off `core.fsmonitor` and `log.showSignature`, so a repository config cannot make the scan start a program by these keys. A repository whose own `.git/config` and `.gitattributes` define a clean filter can still run that filter during `git status`, as it does when you run `git status` there yourself. Do not put a repository that you do not trust in the projects folder.
 - **It reads GitHub with your `gh` sign-in**, read only, each 10 minutes for a project with no work and each scan while a run is active.
 
 ## Limits and status
 
 This is one person's tool for one Mac. It is not supported, and it can change with no notice. It is tested on macOS with Node 26 only.
 
-- A few values are in the code, not in `config/thresholds.json`: the port 4319 (`src/server.mjs`), the data folder (`src/paths.mjs`), the `claude` path (`src/audit-run.mjs`, or the environment variable `CONTROL_CLAUDE_BIN`, which launchd does not pass), the folders that the scan never opens (`NEVER_OPEN`), and the Node.js folders in `bin/control`. The hooks take `jq` from `CONTROL_JQ_BIN`, because a hook needs `jq` to read the config file.
+- A few values are in the code, not in `config/thresholds.json`: the port 4319 (`src/server.mjs`), the data folder (`src/paths.mjs`), the `claude` path (`src/audit-run.mjs`, or the environment variable `CONTROL_CLAUDE_BIN`, which launchd does not pass), and the Homebrew fallback folders for Node.js in `bin/control`. The hooks take `jq` from `CONTROL_JQ_BIN`, because a hook needs `jq` to read the config file.
 - The context fill of a session uses the window size in `contextWindowByModel`; a model that is not in the list gets the default of 200,000 tokens.
 - The backlog parser knows three formats (`src/backlog.mjs`).
 

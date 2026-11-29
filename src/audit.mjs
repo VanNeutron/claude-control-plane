@@ -4,15 +4,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { claudeDir, projectsDir, projectsSetting, dataDir, NEVER_OPEN } from './paths.mjs';
+import { claudeDir, projectsDir, projectsSetting, dataDir, neverOpen } from './paths.mjs';
 import { setMeta } from './db.mjs';
+import { GIT_SAFE } from './git.mjs';
 import { withImports, encoded } from './context.mjs';
 
 const HOME = () => process.env.HOME || '';
 const mdIn = (dir) => { try { return fs.readdirSync(dir, { recursive: true }).filter((f) => String(f).endsWith('.md')).map((f) => path.join(dir, String(f))); } catch { return []; } };
 const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const closed = (p) => NEVER_OPEN.some((n) => { const d = path.join(projectsDir(), n); return p === d || p.startsWith(`${d}/`); });
+const closed = (p) => neverOpen().some((n) => { const d = path.join(projectsDir(), n); return p === d || p.startsWith(`${d}/`); });
 
 // The instruction files of one project, as src/context.mjs lists them: CLAUDE.md with its imports, the rules,
 // MEMORY.md and the decision log.
@@ -41,7 +42,7 @@ function target(text, root) {
   else if (t.startsWith('./')) p = path.join(root, t);
   else if (t.split('/')[0] && t.includes('/') && isDir(path.join(root, t.split('/')[0]))) p = path.join(root, t);
   else return null;
-  if (t.split('/')[0] === 'reference' || closed(path.resolve(p))) return null; // spec section 4, rule 4: never opened
+  if (neverOpen().includes(t.split('/')[0]) || closed(path.resolve(p))) return null; // spec section 4, rule 4: never opened
   return path.resolve(p);
 }
 
@@ -78,7 +79,7 @@ function envFiles(project) {
 function notIgnored(project, rels) {
   if (!rels.length) return [];
   // -z: git gives each path as it is, with no quotes around a name with special characters.
-  const r = spawnSync('git', ['--no-optional-locks', 'check-ignore', '-z', '--stdin'], { cwd: project, input: `${rels.join('\0')}\0`, encoding: 'utf8', timeout: 15000 });
+  const r = spawnSync('git', [...GIT_SAFE, 'check-ignore', '-z', '--stdin'], { cwd: project, input: `${rels.join('\0')}\0`, encoding: 'utf8', timeout: 15000 });
   if (r.status !== 0 && r.status !== 1) throw new Error(`git check-ignore failed in ${path.basename(project)}`);
   const ignored = new Set(r.stdout.split('\0').filter(Boolean));
   return rels.filter((f) => !ignored.has(f));
@@ -87,7 +88,7 @@ function notIgnored(project, rels) {
 // The findings of both checks for the projects and the global files, in the form of src/findings.mjs. When git
 // fails in a project, its open .env findings stay as they are and the error goes to the errors of the scan: a
 // blocking finding that closed and opened again would give a second notification.
-export function auditFindings(db, projects, errors) {
+export function auditFindings(db, projects, errors, limits = { audit: false }) {
   const out = []; const add = (project, category, severity, key, title, evidence, fix) => out.push({ key: `${project}|${key}`, project, category, severity, title, evidence, fix });
   const files = new Map(['global', ...projects].map((p) => [p, instructionFiles(p)]));
   for (const project of ['global', ...projects]) {
@@ -109,7 +110,7 @@ export function auditFindings(db, projects, errors) {
       add(project, 'repo', 'blocking', `env-not-ignored:${rel}`, `${where}: git does not ignore ${rel}`, `${rel} can hold secrets, and "git check-ignore" does not ignore it. The control plane did not open the file.`,
         `In ${where}: add ".env" to .gitignore. If git tracks the file, run "git rm --cached ${rel}" and change each secret in it.`);
   }
-  out.push(...sessionFindings(db, projects, files));
+  out.push(...sessionFindings(db, projects, files, limits));
   return out;
 }
 
@@ -124,7 +125,7 @@ const KINDS = { // one fixed sentence for each kind (section 4, rule 4)
 const MAX_BYTES = 1 << 20; const MAX_PER_PROJECT = 50; const STALE_DAYS = 9;
 const lineCount = (f) => { const t = read(f); return t === null ? 0 : t.split('\n').length - (t.endsWith('\n') ? 1 : 0); };
 
-function sessionFindings(db, projects, files) {
+function sessionFindings(db, projects, files, limits) {
   // One file handle for the size and the read: a file that the session renames in between cannot pass the size check.
   let fd; try { fd = fs.openSync(auditPath(), 'r'); } catch { return []; } // no file: no audit ran yet (section 5)
   let st; let text = null;
@@ -138,7 +139,7 @@ function sessionFindings(db, projects, files) {
   // Its age comes from the time of the file.
   const time = Number.isNaN(at) ? st.mtimeMs : at;
   const stale = Date.now() - time > STALE_DAYS * 86400000 ? [{ key: 'global|audit-session:stale', project: 'global', category: 'instructions', severity: 'cleanup',
-    title: 'The audit did not run', evidence: `The newest result of the audit is from ${new Date(time).toISOString().slice(0, 10)}. The scan starts an audit of each project at least one time each week.`,
+    title: 'The audit did not run', evidence: `The newest result of the audit is from ${new Date(time).toISOString().slice(0, 10)}.${limits.audit ? ' The scan starts an audit of each project at least one time each week.' : ' The automatic audit is off (the switch "audit" in config/thresholds.json).'}`,
     fix: 'In the folder of the control plane, run "bin/control audit global" and read its line. If it says "failed", start "claude" one time in a terminal to check the sign-in.' }] : [];
   if (Number.isNaN(at) || !Array.isArray(doc.findings)) return [...keep().filter((f) => !f.key.endsWith(':stale')), ...stale];
 

@@ -5,7 +5,7 @@ The dashboard follows the practice of ISA-101 (high performance HMI). A test (DA
 ## Principles
 - Normal is grey. A colour is a state that is not normal. With no problem, a page has only grey and the blue of active work.
 - Each colour has one meaning. A shape goes with each colour, so the colour is never the only sign.
-- A number shows with its range or its limit (a bar with its levels, "of 13 GB"). A value that is zero is not shown.
+- A number shows with its range or its limit (a bar with its levels, or "of N GB" with the ceiling of the config). A value that is zero is not shown.
 - Movement is for two cases only: a new priority 1 finding, and the grey lines from a session to its cards.
 - The overview comes first. A detail opens on a click.
 

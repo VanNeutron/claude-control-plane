@@ -2,16 +2,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { projectsDir, NEVER_OPEN } from './paths.mjs';
+import { projectsDir, neverOpen } from './paths.mjs';
 import { replaceRows, insert, getMeta, setMeta } from './db.mjs';
 
-export const git = (cwd, ...args) => execFileSync('git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, maxBuffer: 16 << 20 }).trimEnd();
+// Each git call of the control plane starts with these options. A repository of the projects folder can come from an
+// archive: its .git/config can name a program for core.fsmonitor (git status runs it) or set log.showSignature (git log
+// then runs gpg). Both are off here; git passes -c options on to the git of a submodule.
+export const GIT_SAFE = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false'];
+export const git = (cwd, ...args) => execFileSync('git', [...GIT_SAFE, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, maxBuffer: 16 << 20 }).trimEnd();
 const tryGit = (cwd, ...args) => { try { return git(cwd, ...args); } catch { return ''; } };
 
-// Each git repository directly in the projects folder. A folder of NEVER_OPEN and a hidden folder are not opened.
+// Each git repository directly in the projects folder. A folder of "neverOpen" and a hidden folder are not opened.
 export function findProjects() {
   return fs.readdirSync(projectsDir(), { withFileTypes: true })
-    .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !NEVER_OPEN.includes(d.name))
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !neverOpen().includes(d.name))
     .map((d) => path.join(projectsDir(), d.name))
     .filter((p) => fs.existsSync(path.join(p, '.git')) && fs.statSync(path.join(p, '.git')).isDirectory())
     .sort();

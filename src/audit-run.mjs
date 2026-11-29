@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { claudeDir, projectsDir, dataDir, ensureDataDir, thresholds, REPO, NEVER_OPEN } from './paths.mjs';
+import { claudeDir, projectsDir, dataDir, ensureDataDir, thresholds, REPO, neverOpen } from './paths.mjs';
 import { openDb, insert } from './db.mjs';
 import { findProjects } from './git.mjs';
 import { instructionFiles, auditPath } from './audit.mjs';
@@ -21,30 +21,32 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 const real = (f) => { try { return fs.realpathSync.native(f); } catch { return null; } };
 const inside = (p, d) => p === d || p.startsWith(`${d}/`);
 
-// Folders that the model never gets: the folders of NEVER_OPEN and ~/.claude/projects (transcripts and memory of all sessions).
+// Folders that the model never gets: the folders of "neverOpen" and ~/.claude/projects (transcripts and memory of all sessions).
 function forbidden() {
-  const list = [...NEVER_OPEN.map((n) => path.join(projectsDir(), n)), path.join(claudeDir(), 'projects')];
+  const list = [...neverOpen().map((n) => path.join(projectsDir(), n)), path.join(claudeDir(), 'projects')];
   return [...new Set([...list, ...list.map(real).filter(Boolean)])];
 }
 
 // What one run reads: the instruction files of the target (a project folder or 'global') by their real path, the
 // folders outside the project that hold them, and one signature of their paths, sizes and times of change. A file
-// in a forbidden folder, or in a folder that holds one (for example ~/.claude itself), is left out. With no
-// instruction file of its own, a target has nothing to audit.
+// in a forbidden folder is left out. A folder that holds a forbidden folder (a plain ~/.claude holds
+// ~/.claude/projects) is given to the run with a deny rule for each forbidden folder in it. With no instruction file
+// of its own, a target has nothing to audit.
 export function plan(target) {
   const global = target === 'global'; const bad = forbidden();
   const files = new Map(); const dirs = new Set();
   for (const f of global ? instructionFiles('global') : [...instructionFiles(target), ...instructionFiles('global')]) {
     const r = real(f); if (!r || files.has(r)) continue;
     const d = path.dirname(r);
-    if (bad.some((b) => inside(r, b) || inside(b, d))) continue;
+    if (bad.some((b) => inside(r, b))) continue;
     files.set(r, f);
     if (global || !inside(r, target)) dirs.add(d);
   }
+  const deny = bad.filter((b) => [...dirs].some((d) => inside(b, d)));
   const own = [...files.keys()].filter((r) => global || inside(r, target));
   if (!own.length) return null;
   const stats = [...files.keys()].sort().map((r) => { const s = fs.statSync(r); return [r, s.size, s.mtimeMs]; });
-  return { target, name: global ? 'global' : path.basename(target), files: [...files.keys()], listed: [...files.values()], dirs: [...dirs],
+  return { target, name: global ? 'global' : path.basename(target), files: [...files.keys()], listed: [...files.values()], dirs: [...dirs], deny,
     sig: crypto.createHash('sha256').update(stats.map((x) => x.join('\t')).join('\n')).digest('hex').slice(0, 32), newest: Math.max(...stats.map((x) => x[2])) };
 }
 
@@ -88,10 +90,11 @@ export function startDue(db, projects, limits) {
 
 // The command line of the run (section 2, "The run"). Read is the only tool: no Bash, no Write, no Edit, no web,
 // no subagent, no MCP server. --restricted ignores the settings files of the user and of the project (so no hook
-// of a project runs) and keeps the file tools in the working folders. The deny rule keeps each .env file closed.
+// of a project runs) and keeps the file tools in the working folders. The deny rules keep each .env file closed, and
+// each forbidden folder inside a working folder ("//" starts an absolute path in a permission rule of Claude Code).
 export function commandLine(p) {
   const args = ['-p', '--output-format', 'json', '--tools', 'Read', '--allowedTools', 'Read', '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
-    '--restricted', '--strict-mcp-config', '--no-session-persistence', '--settings', JSON.stringify({ permissions: { deny: ['Read(**/.env)', 'Read(**/.env.*)'] } })];
+    '--restricted', '--strict-mcp-config', '--no-session-persistence', '--settings', JSON.stringify({ permissions: { deny: ['Read(**/.env)', 'Read(**/.env.*)', ...(p.deny || []).map((b) => `Read(/${b}/**)`)] } })];
   for (const d of p.dirs) args.push('--add-dir', d);
   return args;
 }
@@ -100,7 +103,8 @@ const PAID = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE
 export const runEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !PAID.test(k)));
 
 const promptFor = (p) => fs.readFileSync(path.join(REPO, 'config', 'audit-prompt.md'), 'utf8')
-  .replaceAll('{{PROJECT}}', p.name).replace('{{FILES}}', p.files.map((f) => `- ${f}`).join('\n'));
+  .replaceAll('{{PROJECT}}', p.name).replace('{{FILES}}', p.files.map((f) => `- ${f}`).join('\n'))
+  .replace('{{NEVER_OPEN}}', forbidden().map((d) => `\`${d}\``).join(', '));
 
 function call(args, cwd, input, timeoutMs) {
   return new Promise((resolve) => {

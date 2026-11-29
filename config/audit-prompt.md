@@ -1,6 +1,6 @@
 You do one audit of the Claude Code instruction files on this Mac for the local control plane. The target of this audit is: {{PROJECT}}. The control plane started you with no person present. Ask no question.
 
-This is a read-only audit. Read only the files of the list below. Do not try to write, change, create or delete a file. Do not try to run a command, to use the network or to start a subagent. Never open a `.env` file, a file below a folder named `reference`, or a file below `~/.claude/projects/`.
+This is a read-only audit. Read only the files of the list below. Do not try to write, change, create or delete a file. Do not try to run a command, to use the network or to start a subagent. Never open a `.env` file, or a file below one of these folders: {{NEVER_OPEN}}.
 
 The instruction files, by their full path:
 {{FILES}}

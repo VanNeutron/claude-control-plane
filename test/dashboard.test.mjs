@@ -183,7 +183,7 @@ test('DASH-7 the machine panel takes its levels from the config, puts no null in
   const conf = JSON.parse(fs.readFileSync(new URL('../config/thresholds.json', import.meta.url), 'utf8'));
   const st = JSON.parse(JSON.stringify(buildState(openDb(), thresholds())));
   assert.deepEqual(st.levels, { mem: conf.memLevels.value, cpu: conf.cpuLevels.value, plan: conf.planLevels.value, runnerTargetGb: conf.runnerTargetGb.value, runnerCeilingGb: conf.runnerCeilingGb.value });
-  assert.equal(st.levels.runnerTargetGb, 11, 'the target of the runners from the machine file');
+  assert.equal(st.levels.runnerTargetGb, conf.runnerTargetGb.value, 'the target of the runners from the config');
   for (const k of ['memLevels', 'cpuLevels', 'planLevels', 'runnerTargetGb', 'runnerCeilingGb']) assert.ok(conf[k].source && /^\d{4}-\d\d-\d\d$/.test(conf[k].checked), `${k} has a source and a date`);
   const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   for (const pair of [/\[\s*85\s*,\s*93\s*\]/, /\[\s*75\s*,\s*90\s*\]/]) assert.ok(!pair.test(js), `web/app.js holds the literal pair ${pair}`);

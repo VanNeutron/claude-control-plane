@@ -206,7 +206,7 @@ test('AUDIT-11 (criterion 7) the scan makes no model call and no network call fo
   assert.deepEqual([snapshot(dirs.projects), snapshot(dirs.claude), fs.readFileSync(path.join(dirs.data, 'audit.json'), 'utf8'), fs.statSync(path.join(dirs.data, 'audit.json')).mtimeMs], before);
   // The code of the audit has no network module and starts no program but git.
   const src = fs.readFileSync(new URL('../src/audit.mjs', import.meta.url), 'utf8');
-  assert.deepEqual([...src.matchAll(/from '([^']+)'/g)].map((m) => m[1]).sort(), ['./context.mjs', './db.mjs', './paths.mjs', 'node:child_process', 'node:fs', 'node:path']);
+  assert.deepEqual([...src.matchAll(/from '([^']+)'/g)].map((m) => m[1]).sort(), ['./context.mjs', './db.mjs', './git.mjs', './paths.mjs', 'node:child_process', 'node:fs', 'node:path']);
   assert.ok(!/fetch\(|https?:|claude -p|'claude'/.test(src));
   assert.deepEqual([...src.matchAll(/spawnSync\('([^']+)'/g)].map((m) => m[1]), ['git']);
 });

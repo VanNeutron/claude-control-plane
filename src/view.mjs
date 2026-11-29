@@ -14,6 +14,9 @@ const fill = (tokens, limit) => (tokens ? Math.round(100 * tokens / (tokens > li
 // The one ladder of priorities (docs/hmi-style-guide.md): 1 = needs you now, 2 = needs you today (a change that waits
 // for the merge), 3 = clean-up. It comes from the severity and the key; the store does not change.
 export const priorityOf = (f) => (f.severity !== 'blocking' ? 3 : /\|waiting-merge:/.test(f.key) ? 2 : 1);
+// One argument for a POSIX shell: in single quotes, with each single quote written as '\''. A folder name with $(...)
+// or a backtick then stays text when the user pastes the command.
+export const shq = (text) => `'${String(text).replace(/'/g, "'\\''")}'`;
 const tilde = (p) => (p.startsWith(`${os.homedir()}/`) ? `~/${path.relative(os.homedir(), p)}` : p);
 const counts = (list) => [1, 2, 3].map((n) => list.filter((f) => priorityOf(f) === n).length);
 const WINDOW_HOURS = (name) => (name === 'five_hour' ? 5 : name.startsWith('seven_day') ? 168 : null);
@@ -81,7 +84,8 @@ export function buildState(db, limits, now = new Date().toISOString()) {
     const mine = findings.filter((f) => f.project === p.path);
     const ciActive = all("select * from ci_runs where project = ? and status != 'completed' order by created_at desc", p.path);
     const ciOf = (branch) => { const r = ciActive.find((x) => x.branch === branch); const usual = r && usualSeconds(db, p.path, r.workflow); return r ? { workflow: r.workflow, job: r.current_job, minutes: Math.round(r.duration_s / 60), usual: usual ? Math.round(usual / 60) : null } : null; };
-    const mainRun = all('select * from ci_runs where project = ? and branch = ? order by created_at desc limit 1', p.path, p.default_branch)[0];
+    // A pull request run of a fork branch that is also named like the default branch is not a run of the default branch.
+    const mainRun = all("select * from ci_runs where project = ? and branch = ? and coalesce(event, '') not in ('pull_request', 'pull_request_target') order by created_at desc limit 1", p.path, p.default_branch)[0];
     const last = all('select * from commits where project = ? order by at desc limit 1', p.path)[0];
     const runner = all('select * from runners where project = ?', p.path)[0];
     const card = (w) => {
@@ -116,7 +120,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
         background: JSON.parse(s.bg_open || '[]').map((b) => b[1]).filter((at) => Date.parse(at) > Date.parse(now) - 12 * 3600000), agents: agentsOf(s.id),
         changes: changesOf(p.path).filter((c) => c.sessions.includes(s.id)), where: s.entrypoint, model: s.model, firstAt: s.first_at, contextPct: fill(s.context_tokens, (limits.contextWindowByModel || {})[s.model] || limits.contextWindowTokens), contextTokens: s.context_tokens,
         compactions: s.compactions, lastAt: s.last_at, lastTool: s.last_tool, waiting: s.waiting, tokens: s.input_tokens + s.output_tokens + s.cache_creation_tokens,
-        resume: `cd ${JSON.stringify(s.cwd || p.path)} && claude --resume ${s.id}` }))
+        resume: `cd ${shq(s.cwd || p.path)} && claude --resume ${shq(s.id)}` }))
         // The desktop app writes no end event when the user leaves a session. A session with no activity for 10 minutes, and with no work in the background, is not on the page.
         .map((x) => ({ ...x, subagents: everyAgent(x.agents).filter((a) => a.live).length }))
         .filter((x) => x.background.length || x.subagents || x.waiting || Date.parse(x.lastAt) >= Date.parse(now) - 10 * 60000);

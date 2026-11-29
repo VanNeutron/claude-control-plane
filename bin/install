@@ -2,6 +2,7 @@
 # Install or remove the two background jobs of the control plane (launchd agents of the user).
 #   bin/install          start the scan each 30 seconds and the dashboard server, also after a login
 #   bin/install remove   stop them and remove the agents
+#   bin/install --print  print the two agent files and change nothing (a check before an install)
 # The session hook is not installed here: it is one entry for each event in ~/.claude/settings.json (README.md, "Install").
 # The launchd labels are the two lines below; change both to use your own labels.
 set -e
@@ -10,28 +11,44 @@ DATA="$HOME/Library/Application Support/claude-control"
 AGENTS="$HOME/Library/LaunchAgents"
 SCAN=ca.grunertlabs.claude-control.scan
 SERVE=ca.grunertlabs.claude-control.serve
-for label in $SCAN $SERVE; do launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true; done
-if [ "$1" = remove ]; then rm -f "$AGENTS/$SCAN.plist" "$AGENTS/$SERVE.plist"; echo "Removed. The data stays in: $DATA"; exit 0; fi
-mkdir -p "$DATA" "$AGENTS"; chmod 700 "$DATA"
+PRINT=; [ "$1" = --print ] && PRINT=1
+if [ -z "$PRINT" ]; then
+  for label in $SCAN $SERVE; do launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true; done
+  if [ "$1" = remove ]; then rm -f "$AGENTS/$SCAN.plist" "$AGENTS/$SERVE.plist"; echo "Removed. The data stays in: $DATA"; exit 0; fi
+fi
+# launchd gives a job a bare PATH. The agents get the folder of the node of this shell, so a node from nodejs.org,
+# /usr/local/bin, nvm or Volta works too.
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || { echo "No node in PATH. Install Node.js 26 or later, then run bin/install again. Nothing was installed."; exit 1; }
+MAJOR="$("$NODE" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+[ "$MAJOR" -ge 26 ] 2>/dev/null || { echo "$NODE is Node.js $MAJOR. The control plane needs Node.js 26 or later. Nothing was installed."; exit 1; }
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+NODE_DIR="$(xml "$(dirname "$NODE")")"; REPO_X="$(xml "$REPO")"; DATA_X="$(xml "$DATA")"
+[ -n "$PRINT" ] || { mkdir -p "$DATA" "$AGENTS"; chmod 700 "$DATA"; }
 # $1 label, $2 command of bin/control, $3 the keys that differ
-agent() {
-  cat > "$AGENTS/$1.plist" <<PLIST
+plist() {
+  cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$1</string>
-  <key>ProgramArguments</key><array><string>$REPO/bin/control</string>$2</array>
+  <key>ProgramArguments</key><array><string>$REPO_X/bin/control</string>$2</array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$NODE_DIR:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   $3
   <key>ProcessType</key><string>Background</string>
   <key>LowPriorityIO</key><true/>
-  <key>StandardOutPath</key><string>$DATA/$1.log</string>
-  <key>StandardErrorPath</key><string>$DATA/$1.log</string>
+  <key>StandardOutPath</key><string>$DATA_X/$1.log</string>
+  <key>StandardErrorPath</key><string>$DATA_X/$1.log</string>
 </dict></plist>
 PLIST
+}
+agent() {
+  if [ -n "$PRINT" ]; then echo "== $AGENTS/$1.plist"; plist "$@"; return; fi
+  plist "$@" > "$AGENTS/$1.plist"
   launchctl bootstrap "gui/$(id -u)" "$AGENTS/$1.plist"
 }
-# launchd counts the interval from the END of a scan (measured 2026-11-28: each gap was the scan time plus 30.2 seconds).
-# A scan takes 6 to 13 seconds, so 20 seconds gives a start about each 30 seconds.
+# launchd counts the interval from the END of a scan, so an interval of 20 seconds gives a start about each 30
+# seconds when a scan takes about 10 seconds.
 agent $SCAN "<string>scan</string><string>--quiet</string>" "<key>StartInterval</key><integer>20</integer><key>RunAtLoad</key><true/>"
 agent $SERVE "<string>serve</string>" "<key>KeepAlive</key><true/><key>RunAtLoad</key><true/>"
-echo "Installed. The scan runs about each 30 seconds. The dashboard is at http://127.0.0.1:4319/ (this Mac only)."
+[ -n "$PRINT" ] || echo "Installed with $NODE (Node.js $MAJOR). The scan runs about each 30 seconds. The dashboard is at http://127.0.0.1:4319/ (this Mac only)."

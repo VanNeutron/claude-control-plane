@@ -1,4 +1,5 @@
 #!/bin/sh
 # The commands of the control plane: scan, status. Read README.md.
-export PATH="/opt/homebrew/opt/node/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+# The PATH of the caller comes first (bin/install gives the launchd agents the folder of node); the Homebrew folders are a fallback.
+export PATH="$PATH:/opt/homebrew/opt/node/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 exec node --disable-warning=ExperimentalWarning "$(dirname "$0")/../src/cli.mjs" "$@"

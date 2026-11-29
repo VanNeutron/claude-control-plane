@@ -42,7 +42,7 @@ A scan runs each 30 seconds, with no model call:
 - **Backlog.** Each `docs/backlog.md` (or `backlog.md`, `BACKLOG.md`) as items with id, title, detail and status. A project with no backlog file can use its open GitHub issues.
 - **Context files.** Lines and bytes of the global and each project CLAUDE.md with its imports, the auto memory, the rules folders and decision logs, with a growth rate.
 
-The projects are the git repositories directly in one parent folder (`projectsDir` in `config/thresholds.json`). A folder in `NEVER_OPEN` (`src/paths.mjs`, `reference` by default) is never opened.
+The projects are the git repositories directly in one parent folder (`projectsDir` in `config/thresholds.json`). A folder named in `neverOpen` (config, empty by default) is never opened.
 
 ## 5. Findings
 
