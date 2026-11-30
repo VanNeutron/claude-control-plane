@@ -1,6 +1,7 @@
 // The brief: what the runners and the sessions did in the last hours, and what waits for the user, ranked.
 // A view of the store: it reads, it writes nothing, it makes no model call. Lines of plain text.
 import path from 'node:path';
+import { mergedPr } from './runner.mjs';
 
 const hoursAgo = (iso, now) => Math.max(0, Math.round((Date.parse(now) - Date.parse(iso)) / 3600000));
 const age = (iso, now) => { const h = hoursAgo(iso, now); return h < 1 ? 'less than 1 h' : h < 48 ? `${h} h` : `${Math.round(h / 24)} d`; };
@@ -20,11 +21,16 @@ export function buildBrief(db, { hours = 12, now = new Date().toISOString() } = 
   const good = ended.filter((w) => ['done', 'merged'].includes(w.result));
   const line = (w) => `${name(w.project)}: ${w.item}${w.title ? ` — ${w.title}` : ''}`;
   section('Finished by the runners', good.map(line));
-  // A session that ends at the mark [ci] or [held] is not a failure (docs/specs/phase-1-runner.md, section 1).
-  const atCi = ended.filter((w) => w.result === 'ci'); const held = ended.filter((w) => w.result === 'held');
+  // A session that ends at the mark [ci], [waiting] or [held] is not a failure (docs/specs/phase-1-runner.md, section 1).
+  // A session whose pull request is merged waits for nothing: it shows once, below "Pull requests merged".
+  const waits = (result) => ended.filter((w) => w.result === result && !mergedPr(db, w.project, w.item));
+  const atCi = waits('ci'); const atMerge = waits('waiting'); const held = ended.filter((w) => w.result === 'held');
+  const merged = ended.filter((w) => ['ci', 'waiting'].includes(w.result) && !atCi.includes(w) && !atMerge.includes(w));
   section('Waiting for CI', atCi.map(line));
+  section('Waiting for a merge', atMerge.map(line));
   section('Held, not for merge', held.map(line));
-  section('Ended with no good result', ended.filter((w) => !good.includes(w) && !atCi.includes(w) && !held.includes(w)).map((w) => `${name(w.project)}: ${w.item} (${w.result || w.stage})`));
+  const failed = ended.filter((w) => ![good, atCi, atMerge, held, merged].some((list) => list.includes(w)));
+  section('Ended with no good result', failed.map((w) => `${name(w.project)}: ${w.item} (${w.result || w.stage})`));
   section('Pull requests merged', all("select * from prs where state = 'MERGED' and merged_at > ? order by merged_at", since).map((p) => `${name(p.project)} #${p.number}: ${p.title}`));
   section('Pull requests open', all("select * from prs where state = 'OPEN' and draft = 0 order by created_at").map((p) => `${name(p.project)} #${p.number}: ${p.title} (open for ${age(p.created_at, now)})`));
   section('In work now', all("select * from workstreams where ended_at is null and stage != 'lost' order by started_at").map((w) => `${name(w.project)}: ${w.item}, ${w.stage}, for ${age(w.started_at, now)}`));
