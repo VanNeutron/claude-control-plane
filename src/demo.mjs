@@ -59,7 +59,11 @@ export function fillDemo(db, insert, now = Date.now()) {
     stage: 'ci', commits: 4, pushed: 1, peak_rss_gb: 1.5, started_at: at(64), ended_at: null, result: null, last_tool: 'Bash' });
   ws({ name: 'run-40', item: '40-pay', title: 'Pay by invoice for business customers', backlog: '40', branch: 'feature/40-pay', worktree: wt('40-pay'),
     stage: 'waiting', commits: 6, pushed: 1, peak_rss_gb: 1.9, started_at: at(150), ended_at: at(22), result: 'waiting', last_tool: 'Bash' });
-  for (const [id, status, title] of [['40-pay', 'waiting', 'Pay by invoice for business customers'], ['41-address', 'open', 'Address lookup on the checkout page'],
+  // A held item: its session ended, and its draft pull request stays open on purpose.
+  ws({ name: 'run-39', item: '39-labels', title: 'Print shipping labels (a draft for a later release)', backlog: '39', branch: 'feature/39-labels', worktree: wt('39-labels'),
+    stage: 'held', commits: 3, pushed: 1, peak_rss_gb: 1.4, started_at: at(300), ended_at: at(200), result: 'held', last_tool: 'Bash' });
+  insert(db, 'prs', { project: shop, number: 116, branch: 'feature/39-labels', state: 'OPEN', draft: 1, comments: 0, title: 'Print shipping labels', sha: 'a116a116a116', updated_at: at(200) });
+  for (const [id, status, title] of [['39-labels', 'held', 'Print shipping labels (a draft for a later release)'], ['40-pay', 'waiting', 'Pay by invoice for business customers'], ['41-address', 'open', 'Address lookup on the checkout page'],
     ['42-export', 'open', 'Export the order list as CSV'], ['43-stock', 'open', 'Show the stock level on the product page'], ['44-search', 'open', 'Search by product number'],
     ['45-email', 'open', 'Plain text version of the order email']]) insert(db, 'queue_items', { project: shop, id, status, title, backlog: id.split('-')[0] });
   ['46 Gift cards at the checkout', '47 Dark mode for the admin pages', '48 Faster image upload'].forEach((t, i) => {
@@ -105,6 +109,11 @@ export function fillDemo(db, insert, now = Date.now()) {
   f(P('Harbor'), 'unpushed', 'repo', 'cleanup', '2 commit(s) on no remote', 'Local branches of Harbor hold commits that GitHub does not have.', 'In Harbor: push the branches that must stay, and delete the rest.', 60 * 20);
   f(P('Ledger'), 'dirty', 'repo', 'cleanup', '3 changed file(s) in the main folder with no active session', 'Branch main', 'In Ledger: commit the changes on a branch, or discard them.', 60 * 48);
   f(P('Kiosk'), 'no-remote', 'repo', 'cleanup', 'No remote: this repository has no backup', `${HOME}/Kiosk`, 'Decide if Kiosk gets a private GitHub repository.', 60 * 24 * 8);
+
+  // The marks of the user: one finding is seen, and one is shelved for 7 days.
+  const idOf = (project, key) => db.prepare('select id from findings where key = ?').get(`${project}|${key}`).id;
+  insert(db, 'finding_marks', { finding_id: idOf(P('Ledger'), 'dirty'), seen_at: at(30), shelved_until: null });
+  insert(db, 'finding_marks', { finding_id: idOf(P('Kiosk'), 'no-remote'), seen_at: null, shelved_until: new Date(now + 5 * 86400000).toISOString() });
 
   // The plan limits (example values) and 30 minutes of machine samples that move.
   const reset = new Date(now + 3.2 * 86400000).toISOString();
