@@ -237,7 +237,7 @@ function requestLabel(r) {
 }
 // "Up next": the runner queue, then the backlog items. Only an item of the backlog file has the buttons of a request.
 function upNext(p) {
-  const items = p.upNext.filter((it) => p.backlogFile && it.source === p.backlogFile);
+  const items = p.upNext.filter((it) => p.requestFile && it.source === p.requestFile);
   const order = requestedOrder(items, p.requests.filter((r) => r.state === 'open' && r.kind === 'move'));
   const rows = p.upNext.map((it) => {
     const key = `${p.name}|${it.source}|${it.id}`; const mine = items.includes(it) ? p.requests.filter((r) => r.itemId === it.id) : [];
@@ -257,7 +257,7 @@ function upNext(p) {
   const adds = p.requests.filter((r) => r.kind === 'add').map((r) => h('details', {}, h('summary', {}, h('span', { class: 'id' }, 'new'), h('span', {}, r.title), h('span', { class: 'tag' }, r.state === 'open' ? 'add requested' : 'not applied')),
     h('div', { class: 'dt' }, r.detail || 'No more text.'), r.state === 'open' ? h('div', { class: 'dt marks' }, reqButton('Cancel: add requested', () => sendRequest(null, r.id))) : null));
   const addKey = `add|${p.name}`;
-  const form = !p.backlogFile ? null : draft && draft.key === addKey ? h('div', { class: 'addform' }, requestForm(p, addKey, 'add', null, '', ''))
+  const form = !p.requestFile ? null : draft && draft.key === addKey ? h('div', { class: 'addform' }, requestForm(p, addKey, 'add', null, '', ''))
     : h('div', { class: 'marks addform' }, reqButton('Add an item', () => { draft = { key: addKey, kind: 'add', itemId: null, title: '', detail: '' }; draw(); document.querySelector('form.req input')?.focus(); }));
   return [rows.length || adds.length ? [rows, adds] : h('div', { class: 'meta' }, 'No open item that the control plane can read.'), form];
 }

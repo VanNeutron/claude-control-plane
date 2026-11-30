@@ -5,6 +5,7 @@ import path from 'node:path';
 import { usualSeconds, DEFAULT_BRANCH_SQL } from './ci.mjs';
 import { REPO, projectsSetting } from './paths.mjs';
 import { heldPr, mergedPr, openPr } from './runner.mjs';
+import { backlogFileOf } from './requests.mjs';
 
 const STAGES = ['queued', 'building', 'committed', 'ci', 'merged'];
 const CATEGORIES = ['instructions', 'friction', 'backlog', 'harness', 'repo', 'cost', 'ci'];
@@ -158,6 +159,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
       // More than the 40 items of "Up next" are open: the page offers no "Down" that would need an item it does not have.
       upNextMore: all("select count(*) n from backlog_items where project = ? and source != '.runner/queue.md' and status = 'open'", p.path)[0].n > 40,
       backlogFile: backlogFile ? backlogFile.source : null,
+      requestFile: backlogFileOf(db, p.path), // the file whose items take a request; null for the runner queue and GitHub Issues
       // The backlog requests (docs/specs/backlog-requests.md): the open ones, and the rejected ones of the last 14 days ("not applied").
       requests: all("select id, kind, item_id, before_id, title, detail, created_at, state from backlog_requests where project = ? and (state = 'open' or (state = 'rejected' and closed_at > ?)) order by created_at, id",
         p.path, new Date(Date.parse(now) - 14 * 86400000).toISOString()).map((r) => ({ id: r.id, kind: r.kind, itemId: r.item_id, beforeId: r.before_id, title: r.title, detail: r.detail, createdAt: r.created_at, state: r.state })),
