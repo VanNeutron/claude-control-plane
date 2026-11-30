@@ -65,4 +65,4 @@ Each test of absence pre-populates `findings` with 2 open rows and `finding_mark
 - Node answers 400 to a request with no Host header, before the server code runs.
 
 ## 7. Not in this version
-An edit of a backlog from the page. Access from another device. A note of the user on a mark. Shelve for a time other than 7 days. A mark from `bin/control`.
+Access from another device. A note of the user on a mark. Shelve for a time other than 7 days. A mark from `bin/control`.

@@ -10,7 +10,7 @@ A person who runs many projects at the same time works with Claude in Claude Cod
 
 ## 2. Principles
 
-1. **Visibility only.** The dashboard shows the health of the development pipeline. The user fixes a problem at its source, in Claude Code. The dashboard does not fix things.
+1. **Visibility only.** The dashboard shows the health of the development pipeline. The user fixes a problem at its source, in Claude Code. The dashboard does not fix things. The page has two writes, both into the store only: a mark on a finding, and a backlog request. A session of the project writes a request into its backlog file (`docs/specs/backlog-requests.md`).
 2. **Conversation stays in Claude Code.** Model choice, effort, the browser and all dialogue happen there. The control plane never sends a prompt into a live session.
 3. **Never edit instruction files.** The control plane reads CLAUDE.md files, rules, memory and decision logs. It never writes to them. It reports a finding with evidence and a suggested fix in words.
 4. **State first, screens second.** All data goes into one local store. The notifications, the brief and the dashboard are views of that store.
@@ -82,7 +82,7 @@ A dark instrument-panel look that follows ISA-101 practice (`docs/hmi-style-guid
 - **Left rail.** All projects, grouped Active and Idle, each with a status mark and its counts. "All projects" is the first entry. A CPU and memory chart of the last 30 minutes.
 - **Project detail.** The facts of the project; the main sessions as cards, with a line to each workstream and subagent; each workstream card with item, model, time, memory, last tool, branch, commits, pushed or not, and a five-stage strip; the findings of the project, ranked; "Up next" from the queue and the backlog; the repo and the context files with size against limit.
 - **All projects.** One row for each project, a health grid (projects by the seven categories), the global context files, and one ranked list of all findings.
-- **Actions.** Each finding has a "Copy for Claude Code" button: a prompt with the evidence and the fix, which a session checks before it changes a file. Each finding has the buttons Seen and Shelve 7 days (`docs/specs/finding-ack-shelve.md`); they are the one write of the page. A session card has no command to copy.
+- **Actions.** Each finding has a "Copy for Claude Code" button: a prompt with the evidence and the fix, which a session checks before it changes a file. Each finding has the buttons Seen and Shelve 7 days (`docs/specs/finding-ack-shelve.md`); Each item of a backlog file has the buttons Up, Down, Edit and Remove, and "Up next" has the form "Add an item" (`docs/specs/backlog-requests.md`). These two are the writes of the page, both into the store only. A session card has no command to copy.
 
 ## 9. Thresholds
 

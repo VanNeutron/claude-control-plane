@@ -1,6 +1,6 @@
 # Spec: backlog requests from the page (B1)
 
-Tier: Sensitive. This is the second write endpoint of the dashboard server, and the first that takes a text of a person. The server stays on 127.0.0.1. Status: a draft; the build starts after the yes of the maintainer to section 9.
+Tier: Sensitive. This is the second write endpoint of the dashboard server, and the first that takes a text of a person. The server stays on 127.0.0.1. Status: built (the maintainer agreed to section 10).
 
 ## 1. What it does
 The user asks for an edit of a backlog on the page. The page keeps the edit as a **request** in the store. A Claude Code session or a runner of that project reads the open requests, writes them into the backlog file through the usual pull request of the project, and marks each request as done.
@@ -77,10 +77,21 @@ Each test of absence pre-populates `backlog_requests` with 2 rows and asserts th
 - **BREQ-15** SCAN-2 includes `backlog_requests`; the planted secrets of a session are in none of its columns.
 - **BREQ-16** All tests pass, and the check `gates` is green.
 
-## 8. Not in this version
+## 8. Choices of the build
+- The project in a body is the `path` of the project in `/api/state`. `/api/state` gives `requestFile`: the backlog file whose items take a request (not the runner queue, not GitHub Issues).
+- The content type is `application/json` with no parameter, or with `charset=utf-8`. Another charset gives 415.
+- A body of more than 16384 bytes gets 413 and `Connection: close`: the server reads no more of it.
+- `beforeId` on a kind other than `move` gives 400. `itemId` on `add` gives 404. A move before the item itself gives 404.
+- A request that replaces an open one sets the old row to `cancelled` and inserts a new row, so the age of a request starts again.
+- "Down" sends the item before the item two places below it in the order that the open move requests make, or "to the end". A move that puts the item back at its place in the file cancels its move request. "Up next" has 40 items at most: if the file has more open items, "Down" is off for the last two items on the page.
+- The scan compares an `edit` with the text as `parseBacklog` gives it: the title with no `*` and `` ` ``, no end `.` or `:`; each line of the detail trimmed, with no empty line.
+- The page does not draw while a field of a request form has the focus; the draw comes with the next load.
+- The fix of the finding names the command with the folder of the control plane ("~" for the home folder).
+
+## 9. Not in this version
 A write of a backlog file by the server. A commit or a push by the server. An edit of the runner queue or of GitHub Issues. A new backlog file for a project that has none. A session that the control plane starts. Access from another device. Drag and drop for the order.
 
-## 9. Essentials for the maintainer's yes
+## 10. Essentials for the maintainer's yes
 1. The page keeps each edit as a request in the local store; only a session or a runner changes the backlog file, through the pull request of the project.
 2. The server gets a second write endpoint. It takes a text of at most 160 plus 4000 characters, with the guards of the marks plus a content type, a size limit and a fixed shape.
 3. The store holds the text that you type, for at most 14 days after the request closes.
