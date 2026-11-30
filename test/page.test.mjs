@@ -83,7 +83,7 @@ async function openPage(state) {
     document, localStorage: storage(), sessionStorage: storage(), console,
     navigator: { clipboard: { writeText: async () => {} } }, location: { reload: () => { throw new Error('the page loaded itself again'); } },
     // A POST of a mark is recorded; each other call gets the state.
-    fetch: async (url, opts) => { if (opts?.method) { posts.push(`${opts.method} ${url}`); return { ok: true, status: 204 }; } return { ok: true, json: async () => JSON.parse(JSON.stringify(state)) }; },
+    fetch: async (url, opts) => { if (opts?.method) { posts.push(`${opts.method} ${url}${opts.body ? ` ${opts.body}` : ''}`); return { ok: true, status: 204 }; } return { ok: true, json: async () => JSON.parse(JSON.stringify(state)) }; },
     setInterval: () => 0, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
     ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(target) { this.fn([{ target }]); } disconnect() {} },
     scrollY: 0, scrollTo: () => {},
@@ -187,5 +187,45 @@ test('PAGE-1 (ACK-16) the page draws "All projects" and one project, each click 
   await page.run('load()');
   page.run("select('Notes')");
   assert.match(page.byId.main.textContent, /Notes/);
+  assert.doesNotMatch(page.byId.totals.textContent, /fault/);
+});
+
+test('PAGE-1 (BREQ-10, BREQ-11) each button and the form of a backlog request send one POST with the right body; each label shows as text', async () => {
+  const state = { ...fixture(), version: 'v1' };
+  const shop = state.projects.find((x) => x.name === 'Shop'); const P = shop.path; const evil = '<img src=x onerror=alert(1)>';
+  shop.requestFile = 'docs/backlog.md'; shop.upNextMore = false;
+  shop.upNext = [...shop.upNext.filter((it) => it.source === 'runner queue'), ...['B1', 'B2', 'B3', 'B4'].map((id) => ({ id, title: `Item ${id}`, detail: 'Text.', source: 'docs/backlog.md' })), { id: '#7', title: 'An issue', detail: '', source: 'GitHub Issues' }];
+  shop.requests = [{ id: 9, kind: 'move', itemId: 'B4', beforeId: 'B3', state: 'open' }, { id: 10, kind: 'edit', itemId: 'B2', title: 'x', detail: 'y', state: 'open' },
+    { id: 11, kind: 'add', title: evil, detail: evil, state: 'open' }, { id: 12, kind: 'remove', itemId: 'B1', state: 'rejected' }];
+  const page = await openPage(state); page.run("select('Shop')");
+  const item = (id) => [...page.byId.main.descendants()].find((e) => e.tagName === 'DETAILS' && e.children[0]?.tagName === 'SUMMARY' && e.children[0].children[0]?.textContent === id);
+  const button = (id, label) => [...item(id).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label);
+  const click = async (b) => { page.posts.length = 0; for (const fn of b.listeners.click) await fn({ type: 'click', target: b }); return page.posts; };
+  // The labels: a move, an edit, a new item and a request that a session did not apply. The markup is text (BREQ-11).
+  for (const [id, label] of [['B4', 'moves before B3'], ['B2', 'edit requested'], ['new', 'add requested'], ['B1', 'not applied']]) assert.ok(item(id).children[0].textContent.includes(label), label);
+  assert.ok(page.byId.main.textContent.includes(evil)); assert.ok(![...page.byId.main.descendants()].some((e) => e.tagName === 'IMG'), 'no element from the text of a request');
+  // An item of the runner queue or of GitHub Issues has no button.
+  assert.equal(button('#7', 'Remove'), undefined);
+  const body = (o) => `POST /api/backlog/requests ${JSON.stringify({ project: P, ...o })}`;
+  assert.deepEqual(await click(button('B2', 'Remove')), [body({ kind: 'remove', itemId: 'B2' })]);
+  // The order of the open move requests is B1 B2 B4 B3.
+  assert.deepEqual(await click(button('B1', 'Down')), [body({ kind: 'move', itemId: 'B1', beforeId: 'B4' })]);
+  // B4 has the target B3 already: its "Up" counts from there, so the new target is two items up from the file.
+  assert.deepEqual(await click(button('B4', 'Up')), [body({ kind: 'move', itemId: 'B4', beforeId: 'B2' })]);
+  // B4 "Down" goes back to its place in the file: the move request goes.
+  assert.deepEqual(await click(button('B4', 'Down')), ['POST /api/backlog/requests/9/cancel']);
+  assert.deepEqual(await click(button('B2', 'Cancel: edit requested')), ['POST /api/backlog/requests/10/cancel']);
+  assert.deepEqual(await click(button('new', 'Cancel: add requested')), ['POST /api/backlog/requests/11/cancel']);
+  // The forms: "Edit" and "Add an item" open a form; its send is one POST with the typed text.
+  const fill = async (title, detail) => {
+    const form = page.byId.main.querySelector('form.req'); const [t, x] = [form.querySelector('input'), form.querySelector('textarea')];
+    t.value = title; for (const fn of t.listeners.input) fn({ target: t }); x.value = detail; for (const fn of x.listeners.input) fn({ target: x });
+    page.posts.length = 0; for (const fn of form.listeners.submit) await fn({ preventDefault() {} }); return page.posts;
+  };
+  await click(button('B3', 'Edit'));
+  assert.deepEqual(await fill('New title', 'New text.\nMore.'), [body({ kind: 'edit', itemId: 'B3', title: 'New title', detail: 'New text.\nMore.' })]);
+  const add = [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Add an item'); assert.ok(add);
+  await click(add);
+  assert.deepEqual(await fill(evil, 'Text'), [body({ kind: 'add', title: evil, detail: 'Text' })]);
   assert.doesNotMatch(page.byId.totals.textContent, /fault/);
 });
