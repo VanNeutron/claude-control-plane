@@ -194,8 +194,8 @@ async function markFinding(f, action) {
 // One POST, then a load of the state. A refusal shows in the header, as a refused mark does.
 const drafts = new Map(); // one open form for each key (an item or the add form) { kind, itemId, title, detail }: a redraw keeps each one and its text
 // After a request button and the next draw, the focus goes back to the same button of the same row, or to the row.
-function refocus(key, label) {
-  const row = [...document.querySelectorAll('[data-k]')].find((e) => e.getAttribute('data-k') === key); if (!row) return;
+function refocus(key, label, alt) {
+  const row = [...document.querySelectorAll('[data-k]')].find((e) => e.getAttribute('data-k') === key); if (!row) return alt ? refocus(alt.key, alt.label) : undefined;
   const b = [...row.querySelectorAll('button')].find((e) => e.textContent === label && e.getAttribute('disabled') == null);
   (b || row.querySelector('summary') || row.querySelector('button'))?.focus({ preventScroll: true });
 }
@@ -209,7 +209,7 @@ async function sendRequest(body, cancelId, back, draft) {
     if (r.ok) { if (draft) drafts.delete(draft); document.activeElement?.blur?.(); lastKey = ''; }
   } catch { markFault = `${name} was not kept: the server does not answer.`; }
   await load();
-  if (back) refocus(back.key, back.label);
+  if (back) refocus(back.key, back.label, back.alt);
 }
 const reqButton = (label, onclick, disabled = false, title = '') => h('button', { class: 'copy', type: 'button', onclick, disabled, title: title || null }, label);
 // Open a form and put the focus in its title.
@@ -238,15 +238,15 @@ function moveOutcome(p, items, id, step) {
   const moves = p.requests.filter((r) => r.state === 'open' && r.kind === 'move');
   const order = requestedOrder(items, moves); const at = order.indexOf(id);
   if (step < 0 && at <= 0) return { why: 'Already first.' };
-  if (step > 0 && at >= order.length - 1) return { why: 'Already last.' };
   if (step > 0 && p.upNextMore && at >= order.length - 2) return { why: 'The next items of the file are not on this page.' };
+  if (step > 0 && at >= order.length - 1) return { why: 'Already last.' };
   const target = order[at + (step > 0 ? 2 : -1)];
   const own = moves.find((r) => r.itemId === id); const others = moves.filter((r) => r !== own);
   const now = order.join('\n'); const without = requestedOrder(items, others).join('\n');
   const after = requestedOrder(items, [...others, { itemId: id, beforeId: target }]).join('\n');
   // The order with no own move request is the order of the click: the move request goes.
   if (own && without === after) return { cancel: own.id };
-  if (after === now) return { why: 'This move does not change the order.' };
+  if (after === now || (own && (own.beforeId || null) === (target || null))) return { why: 'This move does not change the order.' };
   return { body: { project: p.path, kind: 'move', itemId: id, ...(target ? { beforeId: target } : {}) } };
 }
 function moveButton(p, items, id, step, back) {
@@ -275,7 +275,7 @@ function upNext(p) {
         mine.filter((r) => r.state === 'open').map((r) => { const label = `Cancel: ${requestLabel(r)}`; return reqButton(label, () => sendRequest(null, r.id, back(label))); })) : null);
   });
   const adds = p.requests.filter((r) => r.kind === 'add').map((r) => h('details', { class: 'un', 'data-k': `new|${r.id}` }, h('summary', {}, h('span', { class: 'id' }, 'new'), h('span', {}, r.title), h('span', { class: 'tag' }, r.state === 'open' ? 'add requested' : 'not applied')),
-    h('div', { class: 'dt' }, r.detail || 'No more text.'), r.state === 'open' ? h('div', { class: 'dt marks' }, reqButton('Cancel: add requested', () => sendRequest(null, r.id, { key: `new|${r.id}`, label: 'Cancel: add requested' }))) : null));
+    h('div', { class: 'dt' }, r.detail || 'No more text.'), r.state === 'open' ? h('div', { class: 'dt marks' }, reqButton('Cancel: add requested', () => sendRequest(null, r.id, { key: `new|${r.id}`, label: 'Cancel: add requested', alt: { key: `add|${p.name}`, label: 'Add an item' } }))) : null));
   const addKey = `add|${p.name}`; const addBack = { key: addKey, label: 'Add an item' };
   const form = !p.requestFile ? null : drafts.has(addKey) ? h('div', { class: 'addform', 'data-k': addKey }, requestForm(p, addKey, addBack))
     : h('div', { class: 'marks addform', 'data-k': addKey }, reqButton('Add an item', () => openForm(addKey, { kind: 'add', itemId: null, title: '', detail: '' })));

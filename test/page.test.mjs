@@ -296,5 +296,14 @@ test('PAGE-1 (B17) Up and Down always send or are off with a reason; each form k
   assert.equal(page.document.activeElement, button('B1', 'Edit'));
   await click(button('B1', 'Edit'));
   assert.equal(formOf(editKey).querySelector('input').value, 'Item B1');
+  await click([...formOf(editKey).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Close'));
+  // The same move request again changes nothing on the page: "Down" on B1 (B1 before B3, then B2 before B3) is off.
+  shop.requests = [{ id: 20, kind: 'move', itemId: 'B1', beforeId: 'B3', state: 'open' }, { id: 21, kind: 'move', itemId: 'B2', beforeId: 'B3', state: 'open' }, { id: 30, kind: 'add', title: 'New', detail: '', state: 'open' }];
+  await page.run('load()');
+  assert.equal(button('B1', 'Down').getAttribute('title'), 'This move does not change the order.');
+  // A request row that is gone after the draw: the focus goes to "Add an item".
+  const cancelAdd = button('new', 'Cancel: add requested'); shop.requests = [];
+  await click(cancelAdd);
+  assert.equal(page.document.activeElement, [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Add an item'));
   assert.doesNotMatch(page.byId.totals.textContent, /fault/);
 });
