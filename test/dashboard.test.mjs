@@ -163,19 +163,22 @@ test('BRIEF-1 the brief names what needs the user first, then what the runners d
   const ended = db.prepare("insert into workstreams (project, name, item, title, stage, result, started_at, ended_at) values (?, ?, ?, ?, ?, ?, ?, ?)");
   // A session that waits for a merge has its own line; a session whose pull request merged shows only below "Pull requests merged".
   for (const [run, item, stage, result] of [['run-3', '41-ci', 'ci', 'ci'], ['run-4', '42-held', 'held', 'held'], ['run-5', '43-fail', 'building', 'time limit'],
-    ['run-6', '44-wait', 'waiting', 'waiting'], ['run-7', '45-ci-merged', 'ci', 'ci'], ['run-8', '46-wait-merged', 'waiting', 'waiting']])
+    ['run-6', '44-wait', 'waiting', 'waiting'], ['run-7', '45-ci-merged', 'ci', 'ci'], ['run-8', '46-wait-merged', 'waiting', 'waiting'],
+    // The rule of the dashboard (heldPr): a waiting session whose open pull request is a draft or "not for merge" is held.
+    ['run-9', '47-wait-draft', 'waiting', 'waiting'], ['run-10', '48-wait-nfm', 'waiting', 'waiting'], ['run-11', '49-held-merged', 'held', 'held']])
     ended.run(path.join(dirs.projects, 'Shop'), run, item, `Title of ${item}`, stage, result, new Date(Date.now() - 7200000).toISOString(), new Date(Date.now() - 1800000).toISOString());
-  db.prepare("update workstreams set branch = 'fix/' || item where name in ('run-3', 'run-6', 'run-7', 'run-8')").run();
-  const pr = db.prepare("insert into prs (project, number, branch, state, draft, title, created_at, merged_at) values (?, ?, ?, ?, 0, ?, ?, ?)");
-  for (const [n, item, state] of [[71, '41-ci', 'OPEN'], [72, '44-wait', 'OPEN'], [73, '45-ci-merged', 'MERGED'], [74, '46-wait-merged', 'MERGED']])
-    pr.run(path.join(dirs.projects, 'Shop'), n, `fix/${item}`, state, `PR of ${item}`, new Date(Date.now() - 7200000).toISOString(), state === 'MERGED' ? new Date(Date.now() - 900000).toISOString() : null);
+  db.prepare("update workstreams set branch = 'fix/' || item where name in ('run-3', 'run-6', 'run-7', 'run-8', 'run-9', 'run-10', 'run-11')").run();
+  const pr = db.prepare("insert into prs (project, number, branch, state, draft, title, created_at, merged_at) values (?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const [n, item, state, draft, title] of [[71, '41-ci', 'OPEN'], [72, '44-wait', 'OPEN'], [73, '45-ci-merged', 'MERGED'], [74, '46-wait-merged', 'MERGED'],
+    [75, '47-wait-draft', 'OPEN', 1], [76, '48-wait-nfm', 'OPEN', 0, 'Not for merge: PR of 48-wait-nfm'], [77, '49-held-merged', 'MERGED']])
+    pr.run(path.join(dirs.projects, 'Shop'), n, `fix/${item}`, state, draft || 0, title || `PR of ${item}`, new Date(Date.now() - 7200000).toISOString(), state === 'MERGED' ? new Date(Date.now() - 900000).toISOString() : null);
   const text = buildBrief(db); db.close();
   const lines = text.split('\n');
   const below = (title) => { const i = lines.findIndex((l) => l.startsWith(`${title} (`)); assert.ok(i >= 0, `${title}: ${text}`); const end = lines.indexOf('', i); return lines.slice(i + 1, end < 0 ? undefined : end); };
   assert.deepEqual(below('Waiting for CI'), ['- Shop: 41-ci — Title of 41-ci']);
   assert.deepEqual(below('Waiting for a merge'), ['- Shop: 44-wait — Title of 44-wait']);
-  assert.deepEqual(below('Held, not for merge'), ['- Shop: 42-held — Title of 42-held']);
-  assert.deepEqual(below('Pull requests merged'), ['- Shop #73: PR of 45-ci-merged', '- Shop #74: PR of 46-wait-merged']);
+  assert.deepEqual(below('Held, not for merge'), ['- Shop: 42-held — Title of 42-held', '- Shop: 47-wait-draft — Title of 47-wait-draft', '- Shop: 48-wait-nfm — Title of 48-wait-nfm']);
+  assert.deepEqual(below('Pull requests merged'), ['- Shop #73: PR of 45-ci-merged', '- Shop #74: PR of 46-wait-merged', '- Shop #77: PR of 49-held-merged']);
   assert.deepEqual(below('Ended with no good result'), ['- Shop: 43-fail (time limit)', '- Shop: 38-address (blocked)']);
   assert.equal(lines[1], '1 item(s) need you.');
   assert.ok(lines.indexOf('Needs you (1)') < lines.indexOf('Finished by the runners (1)'), text);
