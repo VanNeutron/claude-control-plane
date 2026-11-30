@@ -6,3 +6,4 @@ node_modules/
 *.db
 *.db-*
 events.jsonl
+docs/handover.md
