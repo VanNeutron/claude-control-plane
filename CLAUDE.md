@@ -29,7 +29,7 @@ node --disable-warning=ExperimentalWarning --test --test-name-pattern "SCAN-2" "
 
 All settings and limits are in `config/thresholds.json`, each with its source and the date of the last check. A user puts own values in `config/local.json` (gitignored); `thresholds()` in `src/paths.mjs` merges it. Tests set `CONTROL_LOCAL_CONFIG` to a file of the test machine.
 
-**The plan limits from Anthropic are off by default** (`planLimits` in `config/thresholds.json`). When the switch is on, `src/usage.mjs` holds the sign-in token of Claude Code in the memory of the dashboard server and asks one fixed address each 10 minutes. The token is never written and never renewed (`docs/specs/phase-2-store-and-scan.md`, section 4, rule 9; tests USAGE-1 to USAGE-5). Do not add a network call, and do not change the default of a switch, without the explicit yes of the maintainer.
+**The plan limits from Anthropic are off by default** (`planLimits` in `config/thresholds.json`). When the switch is on, `src/usage.mjs` holds the sign-in token of Claude Code in the memory of the dashboard server and asks one fixed address each 10 minutes. The token is never written and never renewed (`docs/specs/phase-2-store-and-scan.md`, section 4, rule 9; tests USAGE-1 to USAGE-12). Do not add a network call, and do not change the default of a switch, without the explicit yes of the maintainer.
 
 **The store holds names and numbers only** (`docs/specs/phase-2-store-and-scan.md`, section 4): no prompt, no answer, no command, no file path of a session, no question of a blocked runner. SCAN-2 plants a secret in each of these places and fails if the store holds it. Keep that true: a new field needs a line in that spec and in SCAN-2.
 

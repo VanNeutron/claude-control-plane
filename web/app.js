@@ -264,7 +264,7 @@ function limitRing(l) {
   // The look ahead comes from the state (projectLimit in src/view.mjs): full before the reset, or the percent at the reset.
   const a = l.ahead; const full = a?.full ? new Date(a.full).toLocaleString([], { weekday: 'short', hour: 'numeric' }) : null;
   const ahead = !a ? null : full ? h('span', { class: 'ahead warn' }, mark('warn', 9), `full ${full}`) : h('span', { class: 'ahead' }, `${a.atReset}% at reset`);
-  const title = `${a ? `At the average rate of this window: ${full ? `full ${full}` : `${a.atReset}% at the reset`}. ` : ''}${l.resetsAt ? `Resets ${new Date(l.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. ` : ''}Read ${old < 2 ? 'now' : `${dur(old)} ago`}${state.planLimits ? ' (the dashboard server asks Anthropic each 10 minutes)' : ''}.`;
+  const title = `${a ? `At the average rate of this window: ${full ? `full ${full}` : `${a.atReset}% at the reset`}. ` : ''}${l.resetsAt ? `Resets ${new Date(l.resetsAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}. ` : ''}Read ${old < 2 ? 'now' : `${dur(old)} ago`}${!state.planLimits ? '' : old > 60 ? ' (no new read: see the finding)' : ' (the dashboard server asks Anthropic each 10 minutes)'}.`;
   const box = ring(l.pct, name, state.levels.plan, `Plan limit ${name}: ${l.pct} percent used${a ? `; ${full ? `full ${full}` : `${a.atReset} percent at the reset`}` : ''}`, title, ahead);
   if (old > 60) box.classList.add('old'); // the server reads the limits each 10 minutes: an hour with no read makes the ring dim
   return box;

@@ -1,6 +1,6 @@
 # Spec: a sign-in token with no end time is used for 24 hours at most
 
-Tier: Sensitive. It changes how the dashboard server holds and sends the sign-in token of Claude Code (`src/usage.mjs`). Status: a draft. It waits for the yes of the maintainer (section 9) before the build.
+Tier: Sensitive. It changes how the dashboard server holds and sends the sign-in token of Claude Code (`src/usage.mjs`). Status: the maintainer agreed to the four essentials of section 9. Built in `src/usage.mjs`, `src/findings.mjs` and `web/app.js`; tests in `test/usage.test.mjs`.
 
 ## 1. The problem
 With `planLimits` on, `makePoller` in `src/usage.mjs` holds the token of the keychain item in memory and sends it each 10 minutes. `fresh()` is true for a token with an end time until 1 minute before that end. `readKeychain` gives `expiresAt` 0 when the item has no end time, and `fresh()` is then always true. So the server sends a token with no end time until Anthropic refuses it, with no limit in time. A token that leaked and that the user replaced in the keychain can stay in use while Anthropic accepts it.
@@ -29,7 +29,7 @@ A token with no end time is used for at most 24 hours. After that the server sen
 ## 6. What the page and the finding show after the stop
 - The poll returns a new word for the log of the server: `token too old`, with no part of the token. Each poll after the stop returns this word, also in the 30-minute wait, until a different value comes. So the log gets one line at the stop, as today for a change of state.
 - The page: no new read reaches `limits.json`, so the ring dims after 60 minutes, and its title says "Read 1 h 10 min ago" (the `dur` form of `web/app.js`), as today for an old read. The title also says "(the dashboard server asks Anthropic each 10 minutes)", which is false after the stop. A recommendation of this draft: when the ring is dim, the title says "(no new read: see the finding)" instead.
-- The finding `limits-stale` opens after `limitsStaleMinutes` (60). Its detail adds the word "token too old" to the list of log words. Its fix adds one sentence: "If the log says "token too old", the token has no end time and is older than 24 hours: sign in to Claude Code again, or set planLimits to false."
+- The finding `limits-stale` opens after `limitsStaleMinutes` (60). Its detail adds the word "token too old" to the list of log words. Its fix adds one sentence: "If the log says "token too old", the token has no end time and is older than its limit (planLimitsTokenHours, 24 hours by default): sign in to Claude Code again, or set planLimits to false."
 
 ## 7. Lines to change in the other docs
 - `docs/specs/phase-2-store-and-scan.md`, section 4, rule 9: after "The server never renews the token." add "A token with no end time is sent for at most 24 hours from its first read by the server (the start time is in memory only); then the server sends it no more and waits for a different value in the keychain. USAGE-6 to USAGE-11 prove this." Change "USAGE-1 to USAGE-4 prove these points" to "USAGE-1 to USAGE-4 and USAGE-10 prove these points".
@@ -46,6 +46,12 @@ The tests use the fake keychain, fetch and clock of `test/usage.test.mjs`.
 - **USAGE-11** A `planLimitsTokenHours` of 0, -5, "x" and 1000 in the local config each give the stop at 24 hours.
 - **USAGE-12** The finding `limits-stale` holds the words "token too old" in its detail, and the title of a dim ring does not say "each 10 minutes".
 - **USAGE-13** All tests pass, and the check `gates` is green.
+
+Decisions of the build (technical):
+- The limit is read one time, when the server makes the poller. A change of `planLimitsTokenHours` takes effect at the next start of the server. A config that cannot be read gives 24.
+- A value is valid only as a JSON number from 1 to 24. A string such as "12" counts as 24.
+- The same value with a different end time from the keychain is the same token: it keeps its first end time and its start time.
+- `README.md` is not in this build (the item names no change of it). Its line in section 7 stays open.
 
 Not in this spec (open for the maintainer): a token with an end time far ahead keeps the rule of today, so it is sent until that end. A start time that survives a restart (for example the change date of the keychain item) needs its own check.
 
