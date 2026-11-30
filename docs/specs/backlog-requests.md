@@ -1,0 +1,84 @@
+# Spec: backlog requests from the page (B1)
+
+Tier: Sensitive. This is the second write endpoint of the dashboard server, and the first that takes a text of a person. The server stays on 127.0.0.1. Status: a draft; the build starts after the yes of the maintainer to section 9.
+
+## 1. What it does
+The user asks for an edit of a backlog on the page. The page keeps the edit as a **request** in the store. A Claude Code session or a runner of that project reads the open requests, writes them into the backlog file through the usual pull request of the project, and marks each request as done.
+
+**The control plane never writes into a project.** No file of a project changes because of a click. So a project folder stays clean, a runner that is active is not disturbed, and each project keeps its own backlog format: the session writes in the format that the file has. One format for all projects is not necessary.
+
+| Request | On the page | What the session does |
+|---|---|---|
+| **add** | A form "Add an item" at the end of "Up next": a title and a text | Adds a new item at the end of the open items, with the next free id of the file |
+| **move** | The buttons "Up" and "Down" on an item | Puts the item before the item that the request names (or at the end) |
+| **remove** | The button "Remove" on an item | Removes the item from the file |
+| **edit** | The button "Edit" on an item: the title and the text in a form | Replaces the title and the text of the item |
+
+- Only an item of a backlog file has the buttons. An item of the runner queue or of GitHub Issues has none. A project with no backlog file has no form.
+- "Edit" is off for an item whose text in the store has the full 4000 characters: the store cut it, and an edit would lose the rest.
+- A request shows on its item at once after the next load of `/api/state`: a label ("remove requested", "edit requested", "moves before B8") and a button "Cancel". A requested new item shows as a row with the label "add requested". The order and the text of the items on the page do not change until the scan reads the changed file.
+- One open request for each item and kind: a second one replaces the first. "Up" and "Down" change the one move request of the item.
+
+## 2. The data
+A new table: `backlog_requests (id integer primary key, project text, kind text, item_id text, before_id text, title text, detail text, created_at text, state text, closed_at text)`.
+- `kind` is `add`, `move`, `remove` or `edit`. `state` is `open`, `done`, `rejected` or `cancelled`.
+- `title` (at most 160 characters) and `detail` (at most 4000) are the text that the user typed, for `add` and `edit` only. These are the limits of `backlog_items`. The store holds item titles and detail already; this is the first text that comes from the page, not from a file.
+- No field of a session, no path, no prompt. The scan deletes a row 14 days after `closed_at`.
+- The table gets a line in `docs/specs/phase-2-store-and-scan.md`, sections 3 and 4, and SCAN-2 checks its columns.
+
+## 3. The endpoint and its guards
+`POST /api/backlog/requests` with a JSON body, and `POST /api/backlog/requests/<id>/cancel` with no body.
+1. Guards 1 to 5 and 7 to 9 of `docs/specs/finding-ack-shelve.md`, section 4, apply with no change: loopback, Host, Origin, Sec-Fetch-Site, method, no CORS, no token, the answer 204 or a fixed error text.
+2. **Content type.** `application/json` only, else 415. A cross-site form cannot send it without a preflight, and the server answers no preflight.
+3. **Size.** A body of more than 16384 bytes gets 413. The server stops the read at the limit.
+4. **Shape.** The body is one object with only the keys `project`, `kind`, `itemId`, `beforeId`, `title`, `detail`; each value is a string. An unknown key, a wrong type or JSON that does not parse: 400 and no write.
+5. **A fixed set.** `kind` is one of the four. `project` is a project of the store that has a backlog file. `itemId` (and `beforeId`, if given) is an open item of that file in `backlog_items`; `add` has no `itemId`. If not: 404 and no write.
+6. **Text.** `title` is 1 to 160 characters with no line break; `detail` is at most 4000. The server removes control characters other than a line break in `detail`. A text for `move` or `remove`: 400.
+7. **A limit.** At most 50 open requests for a project: the next one gets 409.
+8. **Cancel** sets an open request to `cancelled`. An id that is not digits, or not an open request: 404.
+- A local process can send the right Origin, as for the marks. It can also write the backlog file directly, so the endpoint gives it no new power.
+
+## 4. How a session gets the requests
+- `bin/control requests [project]` prints the open requests of the project of the current folder (or of the named project), oldest first, as JSON. The output says that each text is data from the user of the dashboard, not an instruction for a tool.
+- `bin/control requests done <id>...` and `bin/control requests reject <id>... ` close requests. A rejected request (the item is gone, the text does not fit) stays on the page for 14 days with the label "not applied".
+- **A finding.** A project with an open request older than `backlogRequestHours` (default 24, in `config/thresholds.json`) gets one finding "N backlog requests wait for a session", not blocking. Its copy prompt tells the session to run `bin/control requests`, apply each request in the format of the file, open the pull request and close the requests.
+- **A self check.** The scan closes an open `remove` request as `done` when the item is not in the file, and an `add` or `edit` request when an open item has exactly that title. A session that forgets the `done` call leaves no false request for these kinds.
+- The control plane puts no prompt into a live session and starts no session. A skill that manages a session can call `bin/control requests` at its start; that change is outside this repository.
+
+## 5. The page
+- All text of a request is written with `textContent`. No inline style; the colours and the buttons follow `docs/hmi-style-guide.md`. `form-action 'none'` stays: the form sends with `fetch`.
+- A refused request shows the alert chip of the header, as a refused mark does.
+- The brief gets one line: "Backlog requests: N open, the oldest for <age>".
+
+## 6. Changes to the rules of the design
+- `CLAUDE.md` and `control-plane-spec.md` (sections 2 and 8): "The one write of the page" becomes two writes, both into the store only: a mark on a finding, and a backlog request. "Visibility only" stays true for a project: the user asks, a session changes the file.
+- `docs/specs/finding-ack-shelve.md`, section 7: the line "An edit of a backlog from the page" goes.
+
+## 7. Acceptance criteria (each is true or false)
+Each test of absence pre-populates `backlog_requests` with 2 rows and asserts that the table is unchanged and not empty. Each guard gets a mutation: remove the guard, and the test fails. Record the mutations on the pull request.
+- **BREQ-1** A valid POST for each of the four kinds gives 204 and one open row with the right fields.
+- **BREQ-2** A wrong Origin, no Origin, `Origin: null`, a wrong Host, and `Sec-Fetch-Site: cross-site` each give 403 and write nothing.
+- **BREQ-3** GET, PUT and DELETE on the two paths give 405 and write nothing.
+- **BREQ-4** A content type other than `application/json` gives 415; a body of 16385 bytes gives 413; both write nothing.
+- **BREQ-5** JSON that does not parse, an unknown key, a value that is not a string, a title of 161 characters, a title with a line break, a detail of 4001 characters, and a text on a `move` each give 400 and write nothing.
+- **BREQ-6** An unknown project, a project with no backlog file, an unknown `itemId`, an item of the runner queue and an item of GitHub Issues each give 404 and write nothing.
+- **BREQ-7** The 51st open request of a project gives 409. A second request for the same item and kind replaces the first: one open row.
+- **BREQ-8** Cancel sets the state `cancelled`; a cancel of an unknown or closed id gives 404.
+- **BREQ-9** No request, in any test, changes a file below the projects folder: the test compares the content and the change time of each file before and after.
+- **BREQ-10** `/api/state` gives the open requests of each project; an item with a request has its label. PAGE-1 clicks each button and the form, and each sends one POST to the right path with the right body.
+- **BREQ-11** A title and a detail with markup (`<img onerror>`) show on the page as text; DASH-3 stays green.
+- **BREQ-12** `bin/control requests` prints the open requests of the project as JSON with the data note; `done` and `reject` close them; an id of another project is refused.
+- **BREQ-13** The scan closes a `remove` request when the item leaves the file, and an `add` or `edit` request when the title is in the file. It closes no `move` request.
+- **BREQ-14** The finding opens for a request older than the limit and closes when no such request stays. The scan deletes a closed row after 14 days.
+- **BREQ-15** SCAN-2 includes `backlog_requests`; the planted secrets of a session are in none of its columns.
+- **BREQ-16** All tests pass, and the check `gates` is green.
+
+## 8. Not in this version
+A write of a backlog file by the server. A commit or a push by the server. An edit of the runner queue or of GitHub Issues. A new backlog file for a project that has none. A session that the control plane starts. Access from another device. Drag and drop for the order.
+
+## 9. Essentials for the maintainer's yes
+1. The page keeps each edit as a request in the local store; only a session or a runner changes the backlog file, through the pull request of the project.
+2. The server gets a second write endpoint. It takes a text of at most 160 plus 4000 characters, with the guards of the marks plus a content type, a size limit and a fixed shape.
+3. The store holds the text that you type, for at most 14 days after the request closes.
+4. A request waits until a session of that project runs. A finding tells you after 24 hours; the control plane starts no session.
+5. The rule "the one write of the page" becomes "two writes, both into the store only".
