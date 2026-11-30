@@ -159,8 +159,16 @@ test('BRIEF-1 the brief names what needs the user first, then what the runners d
   const db = openDb();
   db.prepare("insert into workstreams (project, name, item, title, stage, result, started_at, ended_at) values (?, 'run-2', '40-sort', 'Sort the list', 'merged', 'done', ?, ?)").run(path.join(dirs.projects, 'Shop'), new Date(Date.now() - 7200000).toISOString(), new Date(Date.now() - 3600000).toISOString());
   db.prepare("insert into workstreams (project, name, item, stage, result, started_at, ended_at) values (?, 'run-0', '12-old', 'merged', 'done', ?, ?)").run(path.join(dirs.projects, 'Shop'), new Date(Date.now() - 3 * 86400000).toISOString(), new Date(Date.now() - 3 * 86400000).toISOString());
+  // A session that ends at [ci] or [held] has its own line, and only a failure is below "Ended with no good result".
+  const ended = db.prepare("insert into workstreams (project, name, item, title, stage, result, started_at, ended_at) values (?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const [run, item, stage, result] of [['run-3', '41-ci', 'ci', 'ci'], ['run-4', '42-held', 'held', 'held'], ['run-5', '43-fail', 'building', 'time limit']])
+    ended.run(path.join(dirs.projects, 'Shop'), run, item, `Title of ${item}`, stage, result, new Date(Date.now() - 7200000).toISOString(), new Date(Date.now() - 1800000).toISOString());
   const text = buildBrief(db); db.close();
   const lines = text.split('\n');
+  const below = (title) => { const i = lines.findIndex((l) => l.startsWith(`${title} (`)); assert.ok(i >= 0, `${title}: ${text}`); const end = lines.indexOf('', i); return lines.slice(i + 1, end < 0 ? undefined : end); };
+  assert.deepEqual(below('Waiting for CI'), ['- Shop: 41-ci — Title of 41-ci']);
+  assert.deepEqual(below('Held, not for merge'), ['- Shop: 42-held — Title of 42-held']);
+  assert.deepEqual(below('Ended with no good result'), ['- Shop: 43-fail (time limit)', '- Shop: 38-address (blocked)']);
   assert.equal(lines[1], '1 item(s) need you.');
   assert.ok(lines.indexOf('Needs you (1)') < lines.indexOf('Finished by the runners (1)'), text);
   assert.ok(text.includes('- Shop: Runner item 38-address waits for a decision') && text.includes('- Shop: 40-sort — Sort the list') && text.includes('Queued: Shop 1'), text);

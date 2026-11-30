@@ -18,8 +18,13 @@ export function buildBrief(db, { hours = 12, now = new Date().toISOString() } = 
   if (shelved.length) out.push('', `Shelved: ${shelved.length}, the first ends ${shelved[0].slice(0, 10)}`);
   const ended = all('select * from workstreams where ended_at > ? order by ended_at', since);
   const good = ended.filter((w) => ['done', 'merged'].includes(w.result));
-  section('Finished by the runners', good.map((w) => `${name(w.project)}: ${w.item}${w.title ? ` — ${w.title}` : ''}`));
-  section('Ended with no good result', ended.filter((w) => !good.includes(w)).map((w) => `${name(w.project)}: ${w.item} (${w.result || w.stage})`));
+  const line = (w) => `${name(w.project)}: ${w.item}${w.title ? ` — ${w.title}` : ''}`;
+  section('Finished by the runners', good.map(line));
+  // A session that ends at the mark [ci] or [held] is not a failure (docs/specs/phase-1-runner.md, section 1).
+  const atCi = ended.filter((w) => w.result === 'ci'); const held = ended.filter((w) => w.result === 'held');
+  section('Waiting for CI', atCi.map(line));
+  section('Held, not for merge', held.map(line));
+  section('Ended with no good result', ended.filter((w) => !good.includes(w) && !atCi.includes(w) && !held.includes(w)).map((w) => `${name(w.project)}: ${w.item} (${w.result || w.stage})`));
   section('Pull requests merged', all("select * from prs where state = 'MERGED' and merged_at > ? order by merged_at", since).map((p) => `${name(p.project)} #${p.number}: ${p.title}`));
   section('Pull requests open', all("select * from prs where state = 'OPEN' and draft = 0 order by created_at").map((p) => `${name(p.project)} #${p.number}: ${p.title} (open for ${age(p.created_at, now)})`));
   section('In work now', all("select * from workstreams where ended_at is null and stage != 'lost' order by started_at").map((w) => `${name(w.project)}: ${w.item}, ${w.stage}, for ${age(w.started_at, now)}`));
