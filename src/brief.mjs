@@ -41,6 +41,9 @@ export function buildBrief(db, { hours = 12, now = new Date().toISOString() } = 
   section('In work now', all("select * from workstreams where ended_at is null and stage != 'lost' order by started_at").map((w) => `${name(w.project)}: ${w.item}, ${w.stage}, for ${age(w.started_at, now)}`));
   const queued = all("select project, count(*) n from queue_items where status = 'open' group by project");
   if (queued.length) out.push('', `Queued: ${queued.map((q) => `${name(q.project)} ${q.n}`).join(', ')}`);
+  // The backlog requests from the page that wait for a session (docs/specs/backlog-requests.md, section 5).
+  const requests = all("select created_at from backlog_requests where state = 'open' order by created_at");
+  if (requests.length) out.push('', `Backlog requests: ${requests.length} open, the oldest for ${age(requests[0].created_at, now)}`);
   const cleanup = open.length - blocking.length;
   if (cleanup) out.push('', `Worth a look: ${cleanup} item(s). The dashboard has the list.`);
   const limits = all('select * from limits order by name').filter((l) => !l.resets_at || l.resets_at > now);
