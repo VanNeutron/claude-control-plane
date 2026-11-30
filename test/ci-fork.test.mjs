@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { machine, repo, sh, fakeGhRest, restRun } from './helpers.mjs';
 import { openDb } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
+import { scanCi } from '../src/ci.mjs';
 import { buildState } from '../src/view.mjs';
 import { thresholds, dbPath, REPO } from '../src/paths.mjs';
 
@@ -109,4 +110,19 @@ test('FORK-8 the scan calls gh only with a GET of the runs, run view, pr list an
     assert.match(c[1], /^repos\/\{owner\}\/\{repo\}\/actions\/runs\?/);
     assert.ok(!c.some((a) => writes.includes(a) || writes.some((w) => w.startsWith('--') && a.startsWith(`${w}=`))), c.join(' '));
   }
+});
+
+test('FORK-9 an active fork run, or an active row with no fork mark, does not make its project busy; an active run of the repository does', () => {
+  const due = (fork) => {
+    const dirs = machine(); const p = githubProject(dirs); fakeGhRest(dirs);
+    assert.deepEqual(scan().errors, []); // the first read: the project is now read for the next 10 minutes
+    const db = openDb(); const now = new Date().toISOString();
+    assert.equal(db.prepare('select count(*) n from prs').get().n + db.prepare('select count(*) n from workstreams').get().n, 0);
+    db.prepare("insert into ci_runs (project, run_id, branch, workflow, status, event, sha, created_at, updated_at, duration_s, fork) values (?, 1, 'patch-1', 'gates', 'in_progress', 'pull_request', 'abc', ?, ?, 60, ?)").run(p, now, now, fork);
+    const result = scanCi(db, p, now, thresholds().ciIdleMinutes); db.close();
+    return result;
+  };
+  assert.equal(due(0), 'read', 'an active run of the repository makes the project busy');
+  assert.equal(due(1), 'not due');
+  assert.equal(due(null), 'not due');
 });
