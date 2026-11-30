@@ -192,28 +192,37 @@ async function markFinding(f, action) {
 }
 // The backlog requests (docs/specs/backlog-requests.md): the page asks, a session of the project changes the file.
 // One POST, then a load of the state. A refusal shows in the header, as a refused mark does.
-let draft = null; // the open form { key, kind, itemId, title, detail }: a redraw keeps it and its text
-async function sendRequest(body, cancelId) {
+const drafts = new Map(); // one open form for each key (an item or the add form) { kind, itemId, title, detail }: a redraw keeps each one and its text
+// After a request button and the next draw, the focus goes back to the same button of the same row, or to the row.
+function refocus(key, label) {
+  const row = [...document.querySelectorAll('[data-k]')].find((e) => e.getAttribute('data-k') === key); if (!row) return;
+  const b = [...row.querySelectorAll('button')].find((e) => e.textContent === label && e.getAttribute('disabled') == null);
+  (b || row.querySelector('summary') || row.querySelector('button'))?.focus({ preventScroll: true });
+}
+// back: { key, label } of the button for the focus after the draw; draft: the key of the form that a kept request closes.
+async function sendRequest(body, cancelId, back, draft) {
   const name = body ? `The request for ${body.itemId || 'a new item'}` : `Request ${cancelId}`;
   try {
     const r = await fetch(cancelId ? `/api/backlog/requests/${cancelId}/cancel` : '/api/backlog/requests', cancelId ? { method: 'POST' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     markFault = r.ok ? '' : r.status === 404 ? `${name} was not kept: the item or the request is no longer open.` : r.status === 409 ? `${name} was not kept: too many open requests, or the item text is too long for an edit.` : `${name} was not kept (${r.status}). Try again.`;
     // A kept request closes its form. The focus leaves the form, so the next load draws the page with the new label.
-    if (r.ok) { draft = null; document.activeElement?.blur?.(); lastKey = ''; }
+    if (r.ok) { if (draft) drafts.delete(draft); document.activeElement?.blur?.(); lastKey = ''; }
   } catch { markFault = `${name} was not kept: the server does not answer.`; }
   await load();
+  if (back) refocus(back.key, back.label);
 }
 const reqButton = (label, onclick, disabled = false, title = '') => h('button', { class: 'copy', type: 'button', onclick, disabled, title: title || null }, label);
-// The form for a new item or an edit: a title and a text, with the limits of the store.
-function requestForm(p, key, kind, itemId, title, detail) {
-  if (!draft || draft.key !== key) draft = { key, kind, itemId, title, detail };
-  const d = draft;
+// Open a form and put the focus in its title.
+function openForm(key, d) { drafts.set(key, d); draw(); [...document.querySelectorAll('form.req')].find((e) => e.getAttribute('data-k') === key)?.querySelector('input')?.focus(); }
+// The form for a new item or an edit: a title and a text, with the limits of the store. back: the row and the button for the focus after the send.
+function requestForm(p, key, back) {
+  const d = drafts.get(key);
   const t = h('input', { type: 'text', maxlength: 160, required: true, 'aria-label': 'Title', oninput: (e) => { d.title = e.target.value; } });
   const x = h('textarea', { maxlength: 4000, rows: 4, 'aria-label': 'Text', oninput: (e) => { d.detail = e.target.value; } });
   t.value = d.title; x.value = d.detail;
-  return h('form', { class: 'req', onsubmit: (e) => { e.preventDefault(); sendRequest({ project: p.path, kind, ...(itemId ? { itemId } : {}), title: d.title.trim(), detail: d.detail }); } },
+  return h('form', { class: 'req', 'data-k': key, onsubmit: (e) => { e.preventDefault(); sendRequest({ project: p.path, kind: d.kind, ...(d.itemId ? { itemId: d.itemId } : {}), title: d.title.trim(), detail: d.detail }, null, back, key); } },
     h('label', {}, 'Title', t), h('label', {}, 'Text', x),
-    h('div', { class: 'marks' }, h('button', { class: 'copy', type: 'submit' }, kind === 'add' ? 'Request the new item' : 'Request the edit'), reqButton('Close', () => { draft = null; draw(); })),
+    h('div', { class: 'marks' }, h('button', { class: 'copy', type: 'submit' }, d.kind === 'add' ? 'Request the new item' : 'Request the edit'), reqButton('Close', () => { drafts.delete(key); draw(); refocus(back.key, back.label); })),
     h('div', { class: 'ev' }, 'A session of the project writes this into the backlog file. The page shows the new text after that.'));
 }
 // The order of the backlog items as the open move requests make it: "Up" and "Down" count from there.
@@ -222,15 +231,27 @@ function requestedOrder(items, moves) {
   for (const r of moves) { const i = order.indexOf(r.itemId); if (i < 0) continue; order.splice(i, 1); const b = r.beforeId ? order.indexOf(r.beforeId) : -1; if (b >= 0) order.splice(b, 0, r.itemId); else order.push(r.itemId); }
   return order;
 }
-function moveRequest(p, items, id, step) {
-  const open = p.requests.filter((r) => r.state === 'open'); const moves = open.filter((r) => r.kind === 'move');
-  const order = requestedOrder(items, moves); const rest = order.filter((x) => x !== id); const at = order.indexOf(id) + step;
-  const target = order[order.indexOf(id) + (step > 0 ? 2 : -1)];
-  rest.splice(at, 0, id);
-  const own = moves.find((r) => r.itemId === id);
-  // Back at its place in the file: the move request goes.
-  if (rest.join('\n') === items.map((it) => it.id).join('\n')) return own ? sendRequest(null, own.id) : null;
-  return sendRequest({ project: p.path, kind: 'move', itemId: id, ...(target ? { beforeId: target } : {}) });
+// What "Up" (step -1) or "Down" (step 1) does, from the order that the page shows: { cancel } (the id of the own move
+// request), { body } (a new move request), or { why } (the button is off, and its title says why). A click always
+// changes the order that the page shows, or the button is off.
+function moveOutcome(p, items, id, step) {
+  const moves = p.requests.filter((r) => r.state === 'open' && r.kind === 'move');
+  const order = requestedOrder(items, moves); const at = order.indexOf(id);
+  if (step < 0 && at <= 0) return { why: 'Already first.' };
+  if (step > 0 && at >= order.length - 1) return { why: 'Already last.' };
+  if (step > 0 && p.upNextMore && at >= order.length - 2) return { why: 'The next items of the file are not on this page.' };
+  const target = order[at + (step > 0 ? 2 : -1)];
+  const own = moves.find((r) => r.itemId === id); const others = moves.filter((r) => r !== own);
+  const now = order.join('\n'); const without = requestedOrder(items, others).join('\n');
+  const after = requestedOrder(items, [...others, { itemId: id, beforeId: target }]).join('\n');
+  // The order with no own move request is the order of the click: the move request goes.
+  if (own && without === after) return { cancel: own.id };
+  if (after === now) return { why: 'This move does not change the order.' };
+  return { body: { project: p.path, kind: 'move', itemId: id, ...(target ? { beforeId: target } : {}) } };
+}
+function moveButton(p, items, id, step, back) {
+  const label = step < 0 ? 'Up' : 'Down'; const m = moveOutcome(p, items, id, step);
+  return reqButton(label, () => sendRequest(m.body || null, m.cancel || null, { key: back, label }), Boolean(m.why), m.why || '');
 }
 function requestLabel(r) {
   if (r.state === 'rejected') return 'not applied';
@@ -239,27 +260,25 @@ function requestLabel(r) {
 // "Up next": the runner queue, then the backlog items. Only an item of the backlog file has the buttons of a request.
 function upNext(p) {
   const items = p.upNext.filter((it) => p.requestFile && it.source === p.requestFile);
-  const order = requestedOrder(items, p.requests.filter((r) => r.state === 'open' && r.kind === 'move'));
   const rows = p.upNext.map((it) => {
     const key = `${p.name}|${it.source}|${it.id}`; const mine = items.includes(it) ? p.requests.filter((r) => r.itemId === it.id) : [];
-    const at = order.indexOf(it.id); const long = it.title.length >= 160 || (it.detail || '').length >= 4000;
-    const editing = draft && draft.key === `edit|${key}`;
-    return h('details', { class: 'un', open: open.has(key) || editing, ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } },
+    const long = it.title.length >= 160 || (it.detail || '').length >= 4000;
+    const editKey = `edit|${key}`; const editing = drafts.has(editKey); const back = (label) => ({ key, label });
+    return h('details', { class: 'un', 'data-k': key, open: open.has(key) || editing, ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } },
       h('summary', {}, h('span', { class: 'id' }, it.id), h('span', {}, it.title), mine.map((r) => h('span', { class: 'tag' }, requestLabel(r)))),
-      editing ? h('div', { class: 'dt' }, requestForm(p, `edit|${key}`, 'edit', it.id, it.title, it.detail || ''))
+      editing ? h('div', { class: 'dt' }, requestForm(p, editKey, back('Edit')))
         : h('div', { class: 'dt' }, it.detail || 'No more detail in the file.'), h('div', { class: 'dt meta' }, it.source),
       items.includes(it) ? h('div', { class: 'dt marks' },
-        reqButton('Up', () => moveRequest(p, items, it.id, -1), at <= 0),
-        reqButton('Down', () => moveRequest(p, items, it.id, 1), at >= order.length - 1 || (p.upNextMore && at >= order.length - 2)),
-        editing ? null : reqButton('Edit', () => { draft = { key: `edit|${key}`, kind: 'edit', itemId: it.id, title: it.title, detail: it.detail || '' }; draw(); document.querySelector('form.req input')?.focus(); }, long, long ? 'The text of this item is too long for an edit on this page.' : ''),
-        reqButton('Remove', () => sendRequest({ project: p.path, kind: 'remove', itemId: it.id })),
-        mine.filter((r) => r.state === 'open').map((r) => reqButton(`Cancel: ${requestLabel(r)}`, () => sendRequest(null, r.id)))) : null);
+        moveButton(p, items, it.id, -1, key), moveButton(p, items, it.id, 1, key),
+        editing ? null : reqButton('Edit', () => openForm(editKey, { kind: 'edit', itemId: it.id, title: it.title, detail: it.detail || '' }), long, long ? 'The text of this item is too long for an edit on this page.' : ''),
+        reqButton('Remove', () => sendRequest({ project: p.path, kind: 'remove', itemId: it.id }, null, back('Remove'))),
+        mine.filter((r) => r.state === 'open').map((r) => { const label = `Cancel: ${requestLabel(r)}`; return reqButton(label, () => sendRequest(null, r.id, back(label))); })) : null);
   });
-  const adds = p.requests.filter((r) => r.kind === 'add').map((r) => h('details', { class: 'un' }, h('summary', {}, h('span', { class: 'id' }, 'new'), h('span', {}, r.title), h('span', { class: 'tag' }, r.state === 'open' ? 'add requested' : 'not applied')),
-    h('div', { class: 'dt' }, r.detail || 'No more text.'), r.state === 'open' ? h('div', { class: 'dt marks' }, reqButton('Cancel: add requested', () => sendRequest(null, r.id))) : null));
-  const addKey = `add|${p.name}`;
-  const form = !p.requestFile ? null : draft && draft.key === addKey ? h('div', { class: 'addform' }, requestForm(p, addKey, 'add', null, '', ''))
-    : h('div', { class: 'marks addform' }, reqButton('Add an item', () => { draft = { key: addKey, kind: 'add', itemId: null, title: '', detail: '' }; draw(); document.querySelector('form.req input')?.focus(); }));
+  const adds = p.requests.filter((r) => r.kind === 'add').map((r) => h('details', { class: 'un', 'data-k': `new|${r.id}` }, h('summary', {}, h('span', { class: 'id' }, 'new'), h('span', {}, r.title), h('span', { class: 'tag' }, r.state === 'open' ? 'add requested' : 'not applied')),
+    h('div', { class: 'dt' }, r.detail || 'No more text.'), r.state === 'open' ? h('div', { class: 'dt marks' }, reqButton('Cancel: add requested', () => sendRequest(null, r.id, { key: `new|${r.id}`, label: 'Cancel: add requested' }))) : null));
+  const addKey = `add|${p.name}`; const addBack = { key: addKey, label: 'Add an item' };
+  const form = !p.requestFile ? null : drafts.has(addKey) ? h('div', { class: 'addform', 'data-k': addKey }, requestForm(p, addKey, addBack))
+    : h('div', { class: 'marks addform', 'data-k': addKey }, reqButton('Add an item', () => openForm(addKey, { kind: 'add', itemId: null, title: '', detail: '' })));
   return [rows.length || adds.length ? [rows, adds] : h('div', { class: 'meta' }, 'No open item that the control plane can read.'), form];
 }
 const markButton = (f, action, label) => h('button', { class: 'copy', type: 'button', onclick: () => markFinding(f, action) }, label);

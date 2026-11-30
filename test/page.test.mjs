@@ -237,3 +237,64 @@ test('PAGE-1 (BREQ-10, BREQ-11) each button and the form of a backlog request se
   assert.deepEqual(await fill(evil, 'Text'), [body({ kind: 'add', title: evil, detail: 'Text' })]);
   assert.doesNotMatch(page.byId.totals.textContent, /fault/);
 });
+
+test('PAGE-1 (B17) Up and Down always send or are off with a reason; each form keeps its own text; the focus goes back to the item after a request', async () => {
+  const state = { ...fixture(), version: 'v1' };
+  const shop = state.projects.find((x) => x.name === 'Shop'); const P = shop.path;
+  shop.requestFile = 'docs/backlog.md'; shop.upNextMore = false;
+  shop.upNext = ['B1', 'B2', 'B3', 'B4'].map((id) => ({ id, title: `Item ${id}`, detail: 'Text.', source: 'docs/backlog.md' }));
+  // The move request of B3 puts B3 before B2: the page shows B1 B3 B2 B4. "Up" on B2 gives the order of the file again.
+  shop.requests = [{ id: 9, kind: 'move', itemId: 'B3', beforeId: 'B2', state: 'open' }];
+  const page = await openPage(state); page.run("select('Shop')");
+  const item = (id) => [...page.byId.main.descendants()].find((e) => e.tagName === 'DETAILS' && e.children[0]?.tagName === 'SUMMARY' && e.children[0].children[0]?.textContent === id);
+  const button = (id, label) => [...item(id).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label);
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  const click = async (b) => { page.posts.length = 0; for (const fn of b.listeners.click) await fn({ type: 'click', target: b }); await settle(); return [...page.posts]; };
+  const body = (o) => `POST /api/backlog/requests ${JSON.stringify({ project: P, ...o })}`;
+  // (1) Each "Up" and "Down": one POST, or the button is off and its title says why.
+  for (const id of ['B1', 'B2', 'B3', 'B4']) for (const label of ['Up', 'Down']) {
+    const b = button(id, label);
+    if (b.getAttribute('disabled') != null) { assert.ok(b.getAttribute('title'), `${id} ${label} is off with a reason`); continue; }
+    assert.equal((await click(b)).length, 1, `${id} ${label} sends one request`);
+  }
+  assert.equal(button('B1', 'Up').getAttribute('title'), 'Already first.');
+  assert.equal(button('B4', 'Down').getAttribute('title'), 'Already last.');
+  assert.deepEqual(await click(button('B2', 'Up')), [body({ kind: 'move', itemId: 'B2', beforeId: 'B3' })]);
+  assert.deepEqual(await click(button('B3', 'Down')), ['POST /api/backlog/requests/9/cancel']);
+  // (3) After a request button, the focus is on the same button of the same item in the new draw.
+  const connected = (e) => { while (e && e !== page.document.body) e = e.parent; return e === page.document.body; };
+  await click(button('B4', 'Up'));
+  assert.ok(connected(page.document.activeElement), 'the focus is on an element of the page');
+  assert.equal(page.document.activeElement, button('B4', 'Up'));
+  await click(button('B2', 'Remove'));
+  assert.equal(page.document.activeElement, button('B2', 'Remove'));
+  // The button is gone after the draw: the focus goes to the row of the item.
+  const cancel = button('B3', 'Cancel: moves before B2'); assert.ok(cancel);
+  shop.requests = [];
+  await click(cancel);
+  assert.equal(page.document.activeElement, item('B3').children[0]);
+  // (2) Two open forms: each keeps its own text over a draw, and a send closes only its own form.
+  const formOf = (k) => page.byId.main.querySelectorAll('form.req').find((f) => f.getAttribute('data-k') === k);
+  const type = (form, title, detail) => { const [t, x] = [form.querySelector('input'), form.querySelector('textarea')]; t.value = title; for (const fn of t.listeners.input) fn({ target: t }); x.value = detail; for (const fn of x.listeners.input) fn({ target: x }); };
+  const editKey = `edit|Shop|docs/backlog.md|B1`; const addKey = 'add|Shop';
+  await click(button('B1', 'Edit'));
+  type(formOf(editKey), 'First title', 'First text.');
+  const add = [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Add an item');
+  await click(add);
+  type(formOf(addKey), 'Second title', 'Second text.');
+  page.run('draw()');
+  assert.deepEqual([formOf(editKey).querySelector('input').value, formOf(editKey).querySelector('textarea').value], ['First title', 'First text.']);
+  assert.deepEqual([formOf(addKey).querySelector('input').value, formOf(addKey).querySelector('textarea').value], ['Second title', 'Second text.']);
+  page.posts.length = 0; for (const fn of formOf(addKey).listeners.submit) await fn({ preventDefault() {} }); await settle();
+  assert.deepEqual(page.posts, [body({ kind: 'add', title: 'Second title', detail: 'Second text.' })]);
+  assert.equal(formOf(addKey), undefined, 'the sent form closes');
+  assert.equal(page.document.activeElement, [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Add an item'));
+  assert.equal(formOf(editKey).querySelector('input').value, 'First title', 'the other form keeps its text');
+  // Close removes the draft: the next "Edit" starts from the text of the file.
+  await click([...formOf(editKey).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Close'));
+  assert.equal(formOf(editKey), undefined);
+  assert.equal(page.document.activeElement, button('B1', 'Edit'));
+  await click(button('B1', 'Edit'));
+  assert.equal(formOf(editKey).querySelector('input').value, 'Item B1');
+  assert.doesNotMatch(page.byId.totals.textContent, /fault/);
+});
