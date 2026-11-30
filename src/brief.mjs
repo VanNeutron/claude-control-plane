@@ -9,10 +9,13 @@ export function buildBrief(db, { hours = 12, now = new Date().toISOString() } = 
   const all = (sql, ...a) => db.prepare(sql).all(...a); const since = new Date(Date.parse(now) - hours * 3600000).toISOString();
   const name = (p) => (p === 'global' ? 'all projects' : path.basename(p)); const out = [];
   const section = (title, rows) => { if (rows.length) out.push('', `${title} (${rows.length})`, ...rows.slice(0, 12).map((r) => `- ${r}`), ...(rows.length > 12 ? [`- and ${rows.length - 12} more`] : [])); };
-  const open = all('select * from findings where closed_at is null order by first_seen');
+  // A shelved finding is not in "Needs you" (docs/specs/finding-ack-shelve.md, section 1): one line gives the count and the first end.
+  const withMarks = all('select f.*, m.seen_at, m.shelved_until from findings f left join finding_marks m on m.finding_id = f.id where f.closed_at is null order by f.first_seen');
+  const open = withMarks.filter((f) => !(f.shelved_until > now)); const shelved = withMarks.filter((f) => f.shelved_until > now).map((f) => f.shelved_until).sort();
   const blocking = open.filter((f) => f.severity === 'blocking');
   out.push(`Claude Code, the last ${hours} hours`, blocking.length ? `${blocking.length} item(s) need you.` : 'Nothing needs you.');
-  section('Needs you', blocking.map((f) => `${name(f.project)}: ${f.title} (open for ${age(f.first_seen, now)})`));
+  section('Needs you', blocking.map((f) => `${name(f.project)}: ${f.title}${f.seen_at ? ' (seen)' : ''} (open for ${age(f.first_seen, now)})`));
+  if (shelved.length) out.push('', `Shelved: ${shelved.length}, the first ends ${shelved[0].slice(0, 10)}`);
   const ended = all('select * from workstreams where ended_at > ? order by ended_at', since);
   const good = ended.filter((w) => ['done', 'merged'].includes(w.result));
   section('Finished by the runners', good.map((w) => `${name(w.project)}: ${w.item}${w.title ? ` — ${w.title}` : ''}`));

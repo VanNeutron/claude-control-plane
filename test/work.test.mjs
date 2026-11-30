@@ -127,6 +127,25 @@ test('WORK-2 a claim links a finding to the session and the pull request that wo
   db.close(); assert.throws(() => control('claim', `F-${f.id}`), (e) => /is closed/.test(e.stdout));
 });
 
+test('WORK-11 a claim works in a worktree whose folder has another name and that no scan saw yet, and takes a list of finding ids', () => {
+  const dirs = machine(); const p = project(dirs); fakeGh(dirs, [], []);
+  assert.deepEqual(scan({ ci: false }).errors, []);
+  let db = openDb(); const add = db.prepare("insert into findings (key, project, category, severity, title, evidence, fix, first_seen, last_seen) values (?, ?, 'repo', 'cleanup', ?, '', '', ?, ?)");
+  const [a, b] = ['one', 'two'].map((k) => Number(add.run(`test:${k}`, p, `Finding ${k}`, iso(1), iso(1)).lastInsertRowid)); db.close();
+  // The folder name is not "Shop", and the scan has not seen this worktree: only git knows that it belongs to the project.
+  const wt = path.join(dirs.root, 'elsewhere', 'runner-B7-x'); sh(p, 'git', 'worktree', 'add', '-q', '-b', 'fix/two', wt);
+  const control = (...args) => execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(REPO, 'src', 'cli.mjs'), ...args], { cwd: wt, encoding: 'utf8', env: { ...process.env } });
+  const out = control('claim', `F-${a}`, `F-${b}`, '--pr', '12');
+  assert.match(out, new RegExp(`Claimed F-${a}: Finding one \\(pull request 12\\)`)); assert.match(out, new RegExp(`Claimed F-${b}: Finding two`));
+  db = openDb();
+  assert.deepEqual(db.prepare('select finding_id, root, pr from claims order by finding_id').all().map((r) => ({ ...r })), [{ finding_id: a, root: p, pr: 12 }, { finding_id: b, root: p, pr: 12 }], 'each claim holds the project, not the worktree');
+  db.prepare('delete from claims').run(); db.close();
+  // An id that does not exist: a clear fault, no row for it, and the good id of the same list is still claimed.
+  assert.throws(() => control('claim', 'F-99999', `F-${b}`), (e) => e.status === 1 && /No finding F-99999/.test(e.stdout) && new RegExp(`Claimed F-${b}`).test(e.stdout));
+  db = openDb(); assert.deepEqual(db.prepare('select finding_id from claims').all().map((r) => r.finding_id), [b]); db.close();
+  assert.throws(() => control('claim', '--pr', '12'), (e) => e.status === 1 && /Use: bin\/control claim F-12 \[F-13/.test(e.stdout), 'no id is a fault');
+});
+
 test('WORK-3 a subagent of a runner session is on the card of its workstream, also when the runner gives its folder in another letter case', () => {
   const dirs = machine(); const p = project(dirs); fs.mkdirSync(dirs.data, { recursive: true });
   const wt = path.join(dirs.projects, '.worktrees', 'Shop', 'runner-38-address'); sh(p, 'git', 'worktree', 'add', '-q', '--detach', wt);
@@ -144,4 +163,29 @@ test('WORK-3 a subagent of a runner session is on the card of its workstream, al
   const state = buildState(db, thresholds()); const card = state.projects[0].workstreams.find((w) => w.item === '38-address');
   assert.deepEqual(card.agents.map((a) => [a.id, a.type, a.live]), [['k1', 'reviewer', true]]);
   assert.ok(!JSON.stringify(state).includes(SECRET) && !dump(db).includes(SECRET));
+});
+
+test('WORK-12 a [ci] item and a [held] item are in the store and on their cards, and neither makes "waits for your merge"; a [waiting] item beside them still does', () => {
+  const dirs = machine(); const p = project(dirs); fakeGh(dirs, [], []);
+  const items = [['60-ci', 'At CI'], ['61-held', 'Kept open'], ['62-due', 'A change to merge']];
+  const rec = (item, result) => write(path.join(p, '.runner', 'sessions', `run-${item}.json`), JSON.stringify({ item, title: item, run: 1, pid: 999999999, model: 'opus',
+    worktree: path.join(dirs.projects, '.worktrees', 'Shop', `runner-${item}`), start: iso(60), end: iso(1), stage: result, result, branch: `feature/${item}`, commits: 1, pushed: true }));
+  const queue = (marks) => write(path.join(p, '.runner', 'queue.md'), items.map(([id, title], i) => `## [${marks[i]}] ${id}: ${title}\nDone when: x.\n`).join('\n'));
+  // The store first holds the three items as [waiting]: each one makes the finding, so the absence below is not an empty table.
+  queue(['waiting', 'waiting', 'waiting']); for (const [id] of items) rec(id, 'waiting');
+  let db = openDb();
+  for (const [n, [id]] of items.entries()) db.prepare("insert into prs (project, number, branch, state, draft, comments, title, updated_at) values (?, ?, ?, 'OPEN', 0, 0, ?, ?)").run(p, 70 + n, `feature/${id}`, `feat: ${id}`, iso(1));
+  db.close();
+  assert.deepEqual(scan({ ci: false }).errors, []);
+  const merge = () => openDb().prepare("select title from findings where closed_at is null and title like '%waits for your merge' order by title").all().map((r) => r.title);
+  assert.deepEqual(merge(), items.map(([id]) => `Runner item ${id} waits for your merge`));
+  // The runner sets the marks [ci] and [held]. The pull request of the held item is no draft and has no "not for merge": only the mark holds it.
+  queue(['ci', 'held', 'waiting']); rec('60-ci', 'ci'); rec('61-held', 'held');
+  assert.deepEqual(scan({ ci: false }).errors, []);
+  db = openDb();
+  assert.deepEqual(db.prepare('select id, status from queue_items where project = ? order by id').all(p).map((r) => [r.id, r.status]), [['60-ci', 'ci'], ['61-held', 'held'], ['62-due', 'waiting']]);
+  assert.deepEqual(merge(), ['Runner item 62-due waits for your merge']);
+  const cards = Object.fromEntries(buildState(db, thresholds()).projects[0].workstreams.map((w) => [w.item, w]));
+  assert.deepEqual(['60-ci', '61-held', '62-due'].map((i) => [cards[i]?.stage, cards[i]?.waiting, cards[i]?.held, cards[i]?.atCi]),
+    [['ci', false, null, { pr: 70 }], ['ci', false, { pr: 71, draft: false, mark: true }, null], ['merged', true, null, null]]);
 });

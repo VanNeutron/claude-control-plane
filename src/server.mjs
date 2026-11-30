@@ -1,5 +1,5 @@
-// The dashboard server. It listens on this Mac only (127.0.0.1), answers GET only, and changes nothing: it reads
-// the store and gives the page and one JSON document.
+// The dashboard server. It listens on this Mac only (127.0.0.1). It reads the store and gives the page and one JSON
+// document, and it changes only the marks of a finding (docs/specs/finding-ack-shelve.md).
 import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -32,8 +32,10 @@ export function handler(port, dbFile) {
     // A page of another site can make a browser call this server by a name that points to 127.0.0.1. The Host
     // header then has that name, and the server refuses. A cross-site page also cannot read an answer: no CORS header.
     if (!hosts.has(req.headers.host || '')) return send(403, 'text/plain', 'This address is not served.');
-    if (req.method !== 'GET') return send(405, 'text/plain', 'Only GET.');
     const url = req.url.split('?')[0];
+    const m = /^\/api\/findings\/([^/]*)\/([^/]*)$/.exec(url);
+    if (m) return markFinding(req, send, port, dbFile, m[1], m[2]);
+    if (req.method !== 'GET') return send(405, 'text/plain', 'Only GET.');
     if (url === '/api/state') {
       let db;
       try { db = openDb(dbFile); return send(200, 'application/json; charset=utf-8', JSON.stringify({ ...buildState(db, thresholds()), version: version() })); }
@@ -46,6 +48,38 @@ export function handler(port, dbFile) {
     if (!f) return send(404, 'text/plain', 'Not found.');
     send(200, f[1], fs.readFileSync(path.join(REPO, 'web', f[0])));
   };
+}
+
+// The one write: POST /api/findings/<id>/<action>. Each guard answers before the store opens.
+const ACTIONS = {
+  seen: (db, id, now) => db.prepare('insert into finding_marks (finding_id, seen_at) values (?, ?) on conflict(finding_id) do update set seen_at = excluded.seen_at').run(id, now),
+  unseen: (db, id) => { db.prepare('update finding_marks set seen_at = null where finding_id = ?').run(id); db.prepare('delete from finding_marks where finding_id = ? and shelved_until is null').run(id); },
+  shelve: (db, id, now) => db.prepare('insert into finding_marks (finding_id, shelved_until) values (?, ?) on conflict(finding_id) do update set shelved_until = excluded.shelved_until')
+    .run(id, new Date(Date.parse(now) + SHELVE_DAYS * 86400000).toISOString()),
+  unshelve: (db, id) => db.prepare('delete from finding_marks where finding_id = ?').run(id),
+};
+export const SHELVE_DAYS = 7;
+function markFinding(req, send, port, dbFile, id, action) {
+  if (req.method !== 'POST') return send(405, 'text/plain', 'Only POST.');
+  // A page of another site can send a POST, but its browser sends the Origin of that site: the server refuses it.
+  // No CORS header: a page of another site cannot read the answer either.
+  if (![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(req.headers.origin)) return send(403, 'text/plain', 'This origin is not served.');
+  if (req.headers['sec-fetch-site'] !== undefined && req.headers['sec-fetch-site'] !== 'same-origin') return send(403, 'text/plain', 'This origin is not served.');
+  if (Number(req.headers['content-length'] || 0) !== 0 || req.headers['transfer-encoding'] !== undefined) return send(413, 'text/plain', 'No body.');
+  if (!Object.hasOwn(ACTIONS, action) || !/^\d{1,9}$/.test(id)) return send(404, 'text/plain', 'Not found.');
+  let db;
+  try {
+    db = openDb(dbFile);
+    // One transaction that takes the write lock first: the scan cannot close the finding between the check and the write.
+    db.exec('begin immediate');
+    if (!db.prepare('select 1 from findings where id = ? and closed_at is null').get(Number(id))) { db.exec('rollback'); return send(404, 'text/plain', 'Not found.'); }
+    ACTIONS[action](db, Number(id), new Date().toISOString());
+    db.exec('commit');
+    return send(204, 'text/plain', '');
+  } catch (e) {
+    // The scan holds the store for longer than the busy time of 5 seconds: nothing is written.
+    return /locked|busy/i.test(e.message) ? send(503, 'text/plain', 'The store is busy. Try again.') : send(500, 'text/plain', 'The store cannot be written.');
+  } finally { if (db) { if (db.isTransaction) db.exec('rollback'); db.close(); } }
 }
 
 export function serve(port = Number(process.argv[3]) || PORT) {

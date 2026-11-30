@@ -41,6 +41,15 @@ test('AUDIT-2 a path with a placeholder and a path below reference/ give no find
   assert.ok(!dump(db).includes('reference'));
 });
 
+test('AUDIT-2b a path that git ignores, a name pattern, a credentials file and a path in a decision log give no finding; a path that git does not ignore does', () => {
+  const dirs = machine();
+  const p = repo(dirs, 'Shop', { 'docs/a.md': 'x\n', 'config/a.json': '{}\n', '.gitignore': 'config/local.json\ndata/\n',
+    'CLAUDE.md': '`config/local.json` `config/data/` `docs/NN-short-name.md` `~/.claude/.credentials.json` `~/.git-credentials` `config/gone.json`\n',
+    'docs/decisions.md': '1. The runner was in `docs/gone-runner/`.\n' });
+  const db = run();
+  assert.deepEqual(open(db, "key like '%dead-paths%'").map((x) => [x.project, x.title, x.evidence]), [[p, 'Shop CLAUDE.md names 1 path(s) that are not on the disk', 'line 1: config/gone.json']]);
+});
+
 test('AUDIT-3 a .env file that git does not ignore gives a blocking finding, and none after .gitignore names it; no line of it reaches the store', () => {
   const dirs = machine();
   const p = repo(dirs, 'Shop');
@@ -128,12 +137,39 @@ test('AUDIT-6 (criterion 2) a file that is not an instruction file, a line above
   assert.deepEqual(sessionOpen(db), []);
   assert.equal(JSON.parse(db.prepare("select value from meta where key = 'audit_session'").get().value).dropped, bad.length);
   db.close();
-  // At most 50 findings for one project.
+  // At most 50 places (a line or a pair of lines) for one project; the places of one pair of files are one finding.
   result(dirs, { at: ago(1), findings: Array.from({ length: 41 }, (_, i) => ({ project: 'Shop', kind: 'dead-reference', a: { file: B.file, line: i < 40 ? i + 1 : 1 } }))
     .concat([1, 2, 3].flatMap((x) => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((y) => ({ project: 'Shop', kind: 'conflict', a: { ...A, line: x }, b: { ...B, line: y } })))) });
   const db2 = run();
-  assert.equal(sessionOpen(db2).length, 50);
+  assert.deepEqual(sessionOpen(db2).map((x) => x[3].split('\n').length), [10, 40]);
   assert.equal(JSON.parse(db2.prepare("select value from meta where key = 'audit_session'").get().value).dropped, 20);
+});
+
+test('AUDIT-12 the lines of one pair of files are one finding whose key has no line number; a pair in one file has its own title', () => {
+  const { dirs, p } = shop();
+  write(path.join(p, 'CLAUDE.md'), Array.from({ length: 20 }, (_, i) => `rule ${i + 1}`).join('\n') + '\n');
+  const P = path.join(p, 'CLAUDE.md'); const G = path.join(dirs.claude, 'CLAUDE.md');
+  const dup = (pairs) => pairs.map(([x, y]) => ({ project: 'Shop', kind: 'duplicate', a: { file: P, line: x }, b: { file: G, line: y } }));
+  const self = (x, y) => ({ project: 'Shop', kind: 'duplicate', a: { file: P, line: x }, b: { file: P, line: y } });
+  // Three duplicate lines over one pair of files; one pair again in the other order; two pairs in one file.
+  result(dirs, { at: ago(1), findings: [...dup([[6, 3], [2, 9], [12, 30]]), { project: 'Shop', kind: 'duplicate', a: { file: G, line: 9 }, b: { file: P, line: 2 } }, self(14, 4), self(5, 15)] });
+  let db = run();
+  const rows = () => open(db, "key like '%audit-session:%' order by key").map((x) => ({ id: x.id, key: x.key, title: x.title, evidence: x.evidence }));
+  const first = rows();
+  assert.deepEqual(first.map(({ key, title, evidence }) => [key, title, evidence]), [
+    [`${p}|audit-session:duplicate:CLAUDE.md:CLAUDE.md`, 'Shop CLAUDE.md has a rule that is two times in CLAUDE.md', 'CLAUDE.md lines 4 and 14\nCLAUDE.md lines 5 and 15'],
+    [`${p}|audit-session:duplicate:CLAUDE.md:~/.claude/CLAUDE.md`, 'Shop CLAUDE.md has a rule that is also in ~/.claude/CLAUDE.md',
+      'CLAUDE.md line 2; ~/.claude/CLAUDE.md line 9\nCLAUDE.md line 6; ~/.claude/CLAUDE.md line 3\nCLAUDE.md line 12; ~/.claude/CLAUDE.md line 30'],
+  ]);
+  assert.ok(first.every((f) => !/\d/.test(f.key.split('audit-session:')[1])), 'the key has no line number');
+  db.close();
+  // The same input with moved line numbers keeps the same findings, with the new lines in their evidence.
+  result(dirs, { at: ago(0), findings: [...dup([[7, 4], [3, 10], [13, 31]]), self(15, 5), self(6, 16)] });
+  db = run();
+  const second = rows();
+  assert.deepEqual(second.map((f) => f.id), first.map((f) => f.id));
+  assert.equal(second[1].evidence, 'CLAUDE.md line 3; ~/.claude/CLAUDE.md line 10\nCLAUDE.md line 7; ~/.claude/CLAUDE.md line 4\nCLAUDE.md line 13; ~/.claude/CLAUDE.md line 31');
+  assert.equal(db.prepare("select count(*) n from findings where key like '%audit-session:%' and closed_at is not null").get().n, 0);
 });
 
 test('AUDIT-7 (criterion 3) the secret in each field and in an unknown field is not in the store and not in the state of the page', async () => {
@@ -147,7 +183,7 @@ test('AUDIT-7 (criterion 3) the secret in each field and in an unknown field is 
   ];
   result(dirs, { at: ago(1), findings: planted, note: S, [S]: S });
   const db = run();
-  assert.equal(sessionOpen(db).length, 2);
+  assert.deepEqual(sessionOpen(db).map((x) => x[3].split('\n').length), [2]); // one pair of files, two pairs of lines
   const { buildState } = await import('../src/view.mjs'); const { thresholds } = await import('../src/paths.mjs');
   assert.ok(!dump(db).includes(S), 'the store holds no field of the result file as text');
   assert.ok(!JSON.stringify(buildState(db, thresholds())).includes(S), 'the page holds no field of the result file as text');

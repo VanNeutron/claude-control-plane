@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { usualSeconds, DEFAULT_BRANCH_SQL } from './ci.mjs';
 import { REPO, projectsSetting } from './paths.mjs';
+import { heldPr, mergedPr, openPr } from './runner.mjs';
 
 const STAGES = ['queued', 'building', 'committed', 'ci', 'merged'];
 const CATEGORIES = ['instructions', 'friction', 'backlog', 'harness', 'repo', 'cost', 'ci'];
@@ -14,11 +15,9 @@ const fill = (tokens, limit) => (tokens ? Math.round(100 * tokens / (tokens > li
 // The one ladder of priorities (docs/hmi-style-guide.md): 1 = needs you now, 2 = needs you today (a change that waits
 // for the merge), 3 = clean-up. It comes from the severity and the key; the store does not change.
 export const priorityOf = (f) => (f.severity !== 'blocking' ? 3 : /\|waiting-merge:/.test(f.key) ? 2 : 1);
-// One argument for a POSIX shell: in single quotes, with each single quote written as '\''. A folder name with $(...)
-// or a backtick then stays text when the user pastes the command.
-export const shq = (text) => `'${String(text).replace(/'/g, "'\\''")}'`;
 const tilde = (p) => (p.startsWith(`${os.homedir()}/`) ? `~/${path.relative(os.homedir(), p)}` : p);
-const counts = (list) => [1, 2, 3].map((n) => list.filter((f) => priorityOf(f) === n).length);
+// A finding that the user marked as seen stays in its list, but it is not in a count (docs/specs/finding-ack-shelve.md, section 1).
+const counts = (list) => [1, 2, 3].map((n) => list.filter((f) => !f.seen_at && priorityOf(f) === n).length);
 const WINDOW_HOURS = (name) => (name === 'five_hour' ? 5 : name.startsWith('seven_day') ? 168 : null);
 // The look ahead for one window of the plan: at the average rate since the start of the window, does it reach 100
 // percent before its reset? null: no projection (a window of unknown length, no reset time, old data, or the first
@@ -38,7 +37,10 @@ export function projectLimit(l, now, staleMinutes) {
 export function buildState(db, limits, now = new Date().toISOString()) {
   const all = (sql, ...a) => db.prepare(sql).all(...a).map((r) => ({ ...r }));
   const activeSince = new Date(Date.parse(now) - limits.sessionActiveMinutes * 60000).toISOString();
-  const findings = all('select * from findings where closed_at is null order by first_seen').sort((a, b) => priorityOf(a) - priorityOf(b));
+  // A finding with a shelve that did not end is not in a list or a count: it is in "shelved". The scan deletes an ended shelve.
+  const open = all('select f.*, m.seen_at, m.shelved_until from findings f left join finding_marks m on m.finding_id = f.id where f.closed_at is null order by f.first_seen').sort((a, b) => priorityOf(a) - priorityOf(b));
+  const findings = open.filter((f) => !(f.shelved_until > now)); const shelvedRows = open.filter((f) => f.shelved_until > now).sort((a, b) => (a.shelved_until < b.shelved_until ? -1 : 1));
+  const needs = (list) => list.filter((f) => f.severity === 'blocking' && !f.seen_at).length;
   // One pull request of a project as a change: where it is, its CI run, and the sessions that made it.
   const change = (pr) => {
     // The newest run of EACH workflow on the head commit of the pull request: one red run makes the change red, also
@@ -62,6 +64,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
     const pr = c?.pr && f.project !== 'global' ? all('select * from prs where project = ? and number = ?', f.project, c.pr)[0] : null;
     const s = c?.session_id ? all('select kind, ended_at from sessions where id = ?', c.session_id)[0] : null;
     return { id: `F-${f.id}`, project: f.project === 'global' ? 'global' : path.basename(f.project), category: f.category, severity: f.severity, priority: priorityOf(f), title: f.title, evidence: f.evidence, fix: f.fix, since: f.first_seen,
+      seen: Boolean(f.seen_at), shelvedUntil: f.shelved_until > now ? f.shelved_until : null,
       claim: c ? { at: c.at, session: c.session_id ? c.session_id.slice(0, 8) : null, sessionKind: s?.kind || null, sessionEnded: Boolean(s?.ended_at), pr: c.pr, change: pr ? change(pr) : null } : null };
   };
   // The changes of a project: each open pull request, and each one that was merged in the last 2 hours.
@@ -76,9 +79,12 @@ export function buildState(db, limits, now = new Date().toISOString()) {
       .filter((s) => s.last_at > activeSince || s.waiting).sort((a, b) => (a.last_at < b.last_at ? 1 : -1));
     const live = all("select * from workstreams where project = ? and ended_at is null and stage != 'lost' order by started_at", p.path);
     // A card stays until the work is merged and cleaned up: a workstream that ended with a block or a wait that is
-    // still in the queue, one whose worktree is on disk, and one whose session was lost, stay. The newest 12.
+    // still in the queue, the newest one of an item that is at CI or held, one whose worktree is on disk, and one whose
+    // session was lost, stay. The newest 12.
+    const itemSeen = new Set();
     const kept = all("select * from workstreams where project = ? and (ended_at is not null or stage = 'lost') order by started_at desc", p.path)
-      .filter((w) => w.worktree_left || (w.stage === 'lost' && w.worktree && fs.existsSync(w.worktree)) || (['blocked', 'waiting'].includes(w.result) && all("select 1 from queue_items where project = ? and id = ? and status = ?", p.path, w.item, w.result).length))
+      .filter((w) => { const first = !itemSeen.has(w.item); itemSeen.add(w.item); return (first && all("select 1 from queue_items where project = ? and id = ? and status in ('ci', 'held')", p.path, w.item).length > 0)
+        || w.worktree_left || (w.stage === 'lost' && w.worktree && fs.existsSync(w.worktree)) || (['blocked', 'waiting'].includes(w.result) && all("select 1 from queue_items where project = ? and id = ? and status = ?", p.path, w.item, w.result).length); })
       .slice(0, 12);
     const queue = all('select * from queue_items where project = ?', p.path);
     const mine = findings.filter((f) => f.project === p.path);
@@ -91,14 +97,21 @@ export function buildState(db, limits, now = new Date().toISOString()) {
     const card = (w) => {
       const q = queue.find((x) => x.id === w.item);
       const liveNow = !w.ended_at && w.stage !== 'lost';
-      const waiting = q?.status === 'waiting';
+      const merged = ['waiting', 'ci', 'held'].includes(q?.status) && Boolean(mergedPr(db, p.path, w.item)); // the user merged it; the mark is still in the queue
+      const waiting = q?.status === 'waiting' && !merged;
+      const atCi = q?.status === 'ci' && !merged; // the session ended; the runner reads the check of its pull request
+      // The user keeps its pull request open: no merge is due. The mark [held] wins over the guess of heldPr. A card of
+      // a [ci] or [held] item names only an open pull request: the text of an item can name a pull request of other work.
+      const held = q?.status === 'held' && !merged ? { ...(openPr(db, p.path, w.item) || { number: null }), mark: true } : waiting ? heldPr(db, p.path, w.item) : null;
       // The place on the strip. Live work has its stage from the runner. Work that ended and is not merged is where
       // git says: pushed, committed, or neither. A change that waits for the user's merge is at the last stage.
-      const stage = w.result === 'done' ? 'merged' : waiting ? 'merged' : liveNow && STAGES.includes(w.stage) ? w.stage : w.pushed ? 'ci' : w.commits ? 'committed' : 'building';
+      // A held change is at CI: its pull request is open, and "merged" as its place reads as if the merge was done.
+      const stage = w.result === 'done' || merged ? 'merged' : held || atCi ? 'ci' : waiting ? 'merged' : liveNow && STAGES.includes(w.stage) ? w.stage : w.pushed ? 'ci' : w.commits ? 'committed' : 'building';
       return { item: w.item, title: w.title, backlog: w.backlog, model: w.model, startedAt: w.started_at, endedAt: w.ended_at, memoryGb: w.peak_rss_gb, lastTool: w.last_tool,
-        branch: w.branch, commits: w.commits || 0, pushed: Boolean(w.pushed), stage, stageIndex: STAGES.indexOf(stage), done: w.result === 'done', live: liveNow, lost: w.stage === 'lost',
+        branch: w.branch, commits: w.commits || 0, pushed: Boolean(w.pushed), stage, stageIndex: STAGES.indexOf(stage), done: w.result === 'done' || merged, live: liveNow, lost: w.stage === 'lost',
         agents: w.worktree ? all("select id from sessions where kind = 'runner' and lower(cwd) = lower(?)", w.worktree).flatMap((s) => agentsOf(s.id)) : [],
-        blocked: Boolean(w.blocked) && q?.status === 'blocked', blockerFile: w.blocker_file, waiting, worktreeLeft: Boolean(w.worktree_left), ci: ciOf(w.branch), costUsd: w.cost_usd };
+        blocked: Boolean(w.blocked) && q?.status === 'blocked', blockerFile: w.blocker_file, waiting: waiting && !held, held: held ? { pr: held.number ?? null, draft: Boolean(held.draft), ...(held.mark && { mark: true }) } : null,
+        atCi: atCi ? { pr: openPr(db, p.path, w.item)?.number ?? null } : null, worktreeLeft: Boolean(w.worktree_left), ci: ciOf(w.branch), costUsd: w.cost_usd };
     };
     // The subagents of a session, from their own records. One is live until Claude Code marks its record as finished; a few end with no mark, so one with no
     // line for one hour is not shown as live. An ended one stays on the page for 10 minutes. A subagent that a subagent started is in the children of
@@ -119,28 +132,27 @@ export function buildState(db, limits, now = new Date().toISOString()) {
     const shown = sessions.map((s) => ({ id: s.id, // A command that was stopped by hand writes no end line. One that is older than 12 hours is not shown as active.
         background: JSON.parse(s.bg_open || '[]').map((b) => b[1]).filter((at) => Date.parse(at) > Date.parse(now) - 12 * 3600000), agents: agentsOf(s.id),
         changes: changesOf(p.path).filter((c) => c.sessions.includes(s.id)), where: s.entrypoint, model: s.model, firstAt: s.first_at, contextPct: fill(s.context_tokens, (limits.contextWindowByModel || {})[s.model] || limits.contextWindowTokens), contextTokens: s.context_tokens,
-        compactions: s.compactions, lastAt: s.last_at, lastTool: s.last_tool, waiting: s.waiting, tokens: s.input_tokens + s.output_tokens + s.cache_creation_tokens,
-        resume: `cd ${shq(s.cwd || p.path)} && claude --resume ${shq(s.id)}` }))
+        compactions: s.compactions, lastAt: s.last_at, lastTool: s.last_tool, waiting: s.waiting, tokens: s.input_tokens + s.output_tokens + s.cache_creation_tokens }))
         // The desktop app writes no end event when the user leaves a session. A session with no activity for 10 minutes, and with no work in the background, is not on the page.
         .map((x) => ({ ...x, subagents: everyAgent(x.agents).filter((a) => a.live).length }))
         .filter((x) => x.background.length || x.subagents || x.waiting || Date.parse(x.lastAt) >= Date.parse(now) - 10 * 60000);
     return {
       name: p.name, path: p.path, active: shown.length + live.length > 0,
-      blocking: mine.filter((f) => f.severity === 'blocking').length, cleanup: mine.filter((f) => f.severity === 'cleanup').length,
+      blocking: needs(mine), cleanup: mine.filter((f) => f.severity === 'cleanup').length,
       branch: p.head_branch, defaultBranch: p.default_branch, dirty: p.dirty_count, unpushed: p.unpushed_count, hasRemote: Boolean(p.remote),
       mainState: mainRun ? (mainRun.status !== 'completed' ? 'CI in progress' : mainRun.conclusion === 'success' ? 'CI green' : `CI ${mainRun.conclusion}`) : (p.has_ci ? 'no CI run read yet' : 'no CI'),
       lastCommit: last ? { at: last.at, subject: last.subject } : null, priorities: counts(mine),
       // The row of the project in the overview of all projects (Level 1).
       overview: { runners: live.length, sessions: shown.length, contextPct: shown.length ? Math.max(...shown.map((x) => x.contextPct)) : null, ci: mainCi, open: counts(mine), lastCommitAt: last ? last.at : null },
       stats: { runners: live.length, memoryGb: Number(live.reduce((s, w) => s + (w.peak_rss_gb || 0), 0).toFixed(1)), queued: queue.filter((q) => q.status === 'open' && !live.some((l) => l.item === q.id)).length,
-        needsYou: mine.filter((f) => f.severity === 'blocking').length, waitingOnCi: ciActive.length,
+        needsYou: needs(mine), waitingOnCi: ciActive.length,
         worktreesLeft: all('select path from worktrees where project = ? and is_runner = 1', p.path).filter((w) => !live.some((l) => l.worktree === w.path)).length },
       runner: runner ? { active: Boolean(runner.active), state: runner.state, reason: runner.reason, at: runner.at } : null,
       sessions: shown,
       workstreams: [...live, ...kept].map(card),
       // The open pull requests that no session on this page made (a bot, an older session).
       otherChanges: changesOf(p.path).filter((c) => c.state === 'OPEN' && !c.sessions.some((id) => shown.some((s) => s.id === id))),
-      findings: mine.map(finding),
+      findings: mine.map(finding), shelved: shelvedRows.filter((f) => f.project === p.path).map(finding),
       upNext: [...queue.filter((q) => q.status === 'open' && !live.some((l) => l.item === q.id)).map((q) => ({ id: q.id, title: q.title, source: 'runner queue', detail: all("select detail from backlog_items where project = ? and source = '.runner/queue.md' and id = ?", p.path, q.id)[0]?.detail || '' })),
         ...all("select id, title, detail, source from backlog_items where project = ? and source != '.runner/queue.md' and status = 'open' order by position limit 40", p.path)],
       backlogFile: backlogFile ? backlogFile.source : null,
@@ -164,10 +176,10 @@ export function buildState(db, limits, now = new Date().toISOString()) {
     levels: { mem: limits.memLevels, cpu: limits.cpuLevels, plan: limits.planLevels, runnerTargetGb: limits.runnerTargetGb, runnerCeilingGb: limits.runnerCeilingGb },
     limits: all('select * from limits order by name').map((l) => { const past = l.resets_at && l.resets_at <= now; const x = { name: l.name, pct: past ? 0 : Math.round(l.used_pct), resetsAt: past ? null : l.resets_at, seenAt: l.seen_at };
       return { ...x, ahead: projectLimit({ ...x, pct: past ? 0 : l.used_pct }, now, limits.limitsStaleMinutes) }; }),
-    totals: { runners: projects.reduce((n, p) => n + p.stats.runners, 0), blocking: findings.filter((f) => f.severity === 'blocking').length, cleanup: findings.filter((f) => f.severity === 'cleanup').length,
+    totals: { runners: projects.reduce((n, p) => n + p.stats.runners, 0), blocking: needs(findings), cleanup: findings.filter((f) => f.severity === 'cleanup').length,
       // Priority 1, 2 and 3 apart: the header, the banner and the rail count priority 1 as "need you".
       priorities: counts(findings), sessions: projects.reduce((n, p) => n + p.sessions.length, 0), waitingOnCi: projects.reduce((n, p) => n + p.stats.waitingOnCi, 0), queued: projects.reduce((n, p) => n + p.stats.queued, 0) },
-    categories: CATEGORIES, stages: STAGES, changeStages: CHANGE_STAGES, projects, findings: findings.map(finding), globalFiles: contextFiles(db, 'global', limits, now) };
+    categories: CATEGORIES, stages: STAGES, changeStages: CHANGE_STAGES, projects, findings: findings.map(finding), shelved: shelvedRows.map(finding), globalFiles: contextFiles(db, 'global', limits, now) };
 }
 
 function contextFiles(db, project, limits, now) {

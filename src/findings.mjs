@@ -2,8 +2,10 @@
 // itself, because the fix is made at the source and not here (spec principle 1).
 import path from 'node:path';
 import { usualSeconds, isDefaultBranchRun } from './ci.mjs';
+import { heldPr, mergedPr } from './runner.mjs';
 
 const RED = ['failure', 'timed_out', 'startup_failure'];
+const minutes = (s) => (s < 600 ? Math.round(s / 6) / 10 : Math.round(s / 60)); // one decimal below 10 minutes
 
 export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [], ms: 0 }) {
   const out = []; const add = (project, category, severity, key, title, evidence, fix) => out.push({ key: `${project}|${key}`, project, category, severity, title, evidence, fix });
@@ -49,17 +51,30 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
           `Run ${r.run_id} (${r.event}), commit ${String(r.sha).slice(0, 7)}${r.failed_job ? `, failed job: ${r.failed_job}` : ''}\nThe evidence is ${age}.`,
           stale ? `In ${name}: start ${r.workflow} by hand on ${r.branch} to get a result for the current commit, then fix or revert what is red.` : `In ${name}: read the failed job of run ${r.run_id} and fix or revert.`);
       }
-      const usual = r.status !== 'completed' ? usualSeconds(db, P, r.workflow) : null;
-      if (usual && r.duration_s > usual * limits.ciHungFactor && r.duration_s > 600)
-        add(P, 'ci', 'cleanup', `ci-slow:${r.run_id}`, `${r.workflow} runs for ${Math.round(r.duration_s / 60)} min; the usual time is ${Math.round(usual / 60)} min`, `Run ${r.run_id} on ${r.branch}${r.current_job ? `, job: ${r.current_job}` : ''}`, `In ${name}: look at run ${r.run_id}; cancel it if it hangs.`);
+      // A run that can hang: it is active for more than the factor times its usual time, and for more than the floor.
+      // A workflow with no usual time yet (fewer than 3 green runs) has one fixed limit.
+      if (r.status !== 'completed') {
+        const usual = usualSeconds(db, P, r.workflow);
+        const limit = usual ? Math.max(usual * limits.ciHungFactor, limits.ciHungFloorMinutes * 60) : limits.ciHungNoHistoryMinutes * 60;
+        if (r.duration_s > limit)
+          add(P, 'ci', 'cleanup', `ci-slow:${r.run_id}`, `${r.workflow} runs for ${Math.round(r.duration_s / 60)} min; ${usual ? `the usual time is ${minutes(usual)} min` : 'it has no usual time yet'}`, `Run ${r.run_id} on ${r.branch}${r.current_job ? `, job: ${r.current_job}` : ''}`, `In ${name}: look at run ${r.run_id}; cancel it if it hangs.`);
+      }
+    }
+    // A workflow that is slow each time: the usual time of its green runs on pull requests is above the target.
+    for (const { workflow } of all("select distinct workflow from ci_runs where project = ? and event = 'pull_request'", P)) {
+      const usual = usualSeconds(db, P, workflow, 'pull_request');
+      if (usual > limits.ciPrSlowMinutes * 60)
+        add(P, 'ci', 'cleanup', `ci-pr-slow:${workflow}`, `${workflow} takes about ${minutes(usual)} min on a pull request; the target is ${limits.ciPrSlowMinutes} min`, `The median of its last green runs on pull requests is ${minutes(usual)} min.`,
+          `In ${name}: make the check of a pull request shorter. Run only what the changed paths need, and move a slow suite to a schedule.`);
     }
     // Harness: the runner
     for (const w of all('select * from workstreams where project = ? and blocked = 1', P).filter((w) => all("select 1 from queue_items where project = ? and id = ? and status = 'blocked'", P, w.item).length))
       add(P, 'harness', 'blocking', `blocked:${w.item}`, `Runner item ${w.item} waits for a decision`, `${w.title || ''}\nThe question is in ${w.blocker_file}`, `Open ${name} in Claude Code and type /runner: the session asks you the question.`);
     for (const q of all("select * from queue_items where project = ? and status = 'blocked'", P).filter((q) => !out.some((f) => f.key === `${P}|blocked:${q.id}`)))
       add(P, 'harness', 'blocking', `blocked:${q.id}`, `Runner item ${q.id} is blocked`, `${q.title}\nThe entry is in ${path.join(P, '.runner', 'BLOCKED.md')}`, `Open ${name} in Claude Code and type /runner.`);
-    // A change that waits for the user's merge needs the user, as a blocked item does.
-    for (const q of all("select * from queue_items where project = ? and status = 'waiting'", P)) {
+    // A change that waits for the user's merge needs the user, as a blocked item does. A held change does not, and a merged one does not.
+    // Only the mark [waiting] counts: an item at [ci] waits for the runner, and a [held] item waits for nothing.
+    for (const q of all("select * from queue_items where project = ? and status = 'waiting'", P).filter((q) => !heldPr(db, P, q.id) && !mergedPr(db, P, q.id))) {
       const w = all('select * from workstreams where project = ? and item = ? order by started_at desc limit 1', P, q.id)[0];
       add(P, 'harness', 'blocking', `waiting-merge:${q.id}`, `Runner item ${q.id} waits for your merge`, `${q.title}${w?.branch ? `\nBranch ${w.branch}, ${w.commits || 0} commit(s), ${w.pushed ? 'pushed' : 'not pushed'}` : ''}`, `In ${name}: look at the change and merge it, or open the project in Claude Code and say what must change.`);
     }
@@ -91,8 +106,17 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
   return out;
 }
 
+// The open findings that the audit step of the scan owns (src/audit.mjs). When that step fails, the scan gives them
+// again as they are: a blocking finding that closed and opened again would give a second notification, and its claim would go.
+const AUDIT_KINDS = ['dead-paths:', 'env-not-ignored:', 'audit-session:'];
+export function openAuditFindings(db) {
+  return db.prepare('select key, project, category, severity, title, evidence, fix from findings where closed_at is null').all()
+    .filter((f) => AUDIT_KINDS.some((k) => f.key.slice(f.key.indexOf('|') + 1).startsWith(k))).map((f) => ({ ...f }));
+}
+
 // Write the findings of this scan: a new one opens, a known one stays with its first time, the others close.
-// It gives the findings that opened in this scan: new ones, and closed ones that open again.
+// It gives the findings to notify: new ones and closed ones that open again, except a shelved one, and each open
+// one whose shelve ended in this scan.
 export function saveFindings(db, now, found) {
   const keys = new Set(); const opened = [];
   for (const f of found) {
@@ -107,6 +131,18 @@ export function saveFindings(db, now, found) {
   for (const row of db.prepare('select id, key from findings where closed_at is null').all()) if (!keys.has(row.key)) {
     db.prepare('update findings set closed_at = ? where key = ?').run(now, row.key);
     db.prepare('delete from claims where finding_id = ?').run(row.id); // a finding that opens again later is not in work
+    // A finding that opens again later is new to the user: its "seen" goes. Its shelve stays (docs/specs/finding-ack-shelve.md, section 3).
+    db.prepare('update finding_marks set seen_at = null where finding_id = ?').run(row.id);
   }
-  return opened;
+  db.prepare('delete from finding_marks where seen_at is null and shelved_until is null').run();
+  // A finding that is shelved gives no notification. At the end of the 7 days, a finding that is still open gives one
+  // (notifyNew keeps only the blocking ones), and its mark goes.
+  const shelved = new Set(db.prepare('select f.key from finding_marks m join findings f on f.id = m.finding_id where m.shelved_until > ?').all(now).map((r) => r.key));
+  const ended = db.prepare('select m.finding_id, f.key, f.project, f.category, f.severity, f.title, f.closed_at from finding_marks m join findings f on f.id = m.finding_id where m.shelved_until <= ?').all(now);
+  const out = opened.filter((f) => !shelved.has(f.key));
+  for (const f of ended) {
+    if (!f.closed_at && !out.some((o) => o.key === f.key)) out.push({ key: f.key, project: f.project, category: f.category, severity: f.severity, title: f.title });
+    db.prepare('delete from finding_marks where finding_id = ?').run(f.finding_id);
+  }
+  return out;
 }
