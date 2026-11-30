@@ -21,7 +21,9 @@ test('DEMO-1 the demo store opens, and the page state has the made-up projects, 
     assert.deepEqual(st.projects.map((p) => p.name), ['Atlas', 'Docs Site', 'Field Notes', 'Harbor', 'Kiosk', 'Ledger', 'Relay', 'Shop']);
     assert.deepEqual([st.projects.filter((p) => p.active).map((p) => p.name), st.totals.runners, st.totals.priorities[1], st.planLimits], [['Atlas', 'Shop'], 3, 1, true]);
     const shop = st.projects.find((p) => p.name === 'Shop');
-    assert.deepEqual(shop.workstreams.map((w) => [w.item, w.stage, w.waiting]), [['41-address', 'building', false], ['42-export', 'ci', false], ['40-pay', 'merged', true]]);
+    assert.deepEqual(shop.workstreams.map((w) => [w.item, w.stage, w.waiting]), [['41-address', 'building', false], ['42-export', 'ci', false], ['40-pay', 'merged', true], ['39-labels', 'ci', false]]);
+    assert.deepEqual(shop.workstreams[3].held, { pr: 116, draft: true, mark: true }, 'the held item names its draft pull request');
+    assert.deepEqual([st.findings.filter((f) => f.seen).map((f) => f.project), st.shelved.map((f) => f.project), st.findings.some((f) => f.project === 'Kiosk')], [['Ledger'], ['Kiosk'], false], 'one finding is seen, and one is shelved and not in the list');
     assert.deepEqual(shop.workstreams[1].ci, { workflow: 'gates', job: 'tests', minutes: 3, usual: 5 });
     assert.deepEqual(shop.workstreams[1].agents.map((a) => a.type), ['reviewer']);
     const s = shop.sessions[0];

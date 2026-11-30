@@ -1,0 +1,191 @@
+// The page of the dashboard: web/app.js runs against a small fake page, with the state that src/view.mjs makes for a
+// test machine. A draw that throws, or a call of a function that has no definition, makes the test fail.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { machine, repo, write, sh } from './helpers.mjs';
+import { openDb } from '../src/db.mjs';
+import { scan } from '../src/scan.mjs';
+import { thresholds, REPO } from '../src/paths.mjs';
+import { encoded } from '../src/context.mjs';
+import { saveWindows } from '../src/limits.mjs';
+import { buildState } from '../src/view.mjs';
+
+// The fake page: only what web/app.js uses. A selector that this engine does not know throws, so a new selector in
+// the page shows here and is not read as "no element".
+class Text { constructor(data) { this.nodeType = 3; this.data = String(data); this.parent = null; } get textContent() { return this.data; } }
+class El {
+  constructor(tag) { this.nodeType = 1; this.tagName = tag.toUpperCase(); this.attrs = new Map(); this.childNodes = []; this.parent = null; this.listeners = {}; this.open = false; this.tabIndex = 0; }
+  get className() { return this.attrs.get('class') || ''; }
+  set className(v) { this.attrs.set('class', String(v)); }
+  get id() { return this.attrs.get('id') || ''; }
+  get classList() {
+    const list = () => this.className.split(/\s+/).filter(Boolean);
+    return { contains: (c) => list().includes(c), add: (...c) => { this.className = [...new Set([...list(), ...c])].join(' '); }, remove: (...c) => { this.className = list().filter((x) => !c.includes(x)).join(' '); } };
+  }
+  get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+  get textContent() { return this.childNodes.map((n) => n.textContent).join(''); }
+  set textContent(v) { this.replaceChildren(new Text(v)); }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  removeAttribute(k) { this.attrs.delete(k); }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  append(...nodes) {
+    for (const n of nodes) {
+      const node = typeof n === 'string' ? new Text(n) : n;
+      if (!node || (node.nodeType !== 1 && node.nodeType !== 3)) throw new TypeError(`append: not a node: ${n}`);
+      if (node.parent) node.parent.childNodes.splice(node.parent.childNodes.indexOf(node), 1);
+      node.parent = this; this.childNodes.push(node);
+    }
+  }
+  replaceChildren(...nodes) { for (const n of this.childNodes) n.parent = null; this.childNodes = []; this.append(...nodes); }
+  remove() { if (this.parent) { this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1); this.parent = null; } }
+  replaceWith(node) { const p = this.parent; if (!p) return; const i = p.childNodes.indexOf(this); p.append(node); p.childNodes.splice(p.childNodes.indexOf(node), 1); p.childNodes.splice(i, 1, node); this.parent = null; }
+  focus() {} scrollIntoView() {}
+  getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }; }
+  *descendants() { for (const c of this.children) { yield c; yield* c.descendants(); } }
+  querySelectorAll(sel) { const parts = parse(sel); return [...this.descendants()].filter((e) => matches(e, parts, this)); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+// A selector: compounds of tag, .class, #id, [name] and [name="value"], with the descendant combinator only.
+function parse(sel) {
+  return sel.trim().split(/\s+/).map((part) => {
+    const tokens = part.match(/^[a-z][a-z0-9]*|\.[\w-]+|#[\w-]+|\[[\w-]+(?:="[^"]*")?\]/g) || [];
+    if (tokens.join('') !== part) throw new Error(`the fake page does not know the selector "${sel}"`);
+    return tokens;
+  });
+}
+function one(e, tokens) {
+  return tokens.every((t) => (t[0] === '.' ? e.classList.contains(t.slice(1)) : t[0] === '#' ? e.id === t.slice(1)
+    : t[0] === '[' ? ((m) => (m[2] == null ? e.attrs.has(m[1]) : e.getAttribute(m[1]) === m[2]))(/^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(t)) : e.tagName === t.toUpperCase()));
+}
+function matches(e, parts, root) {
+  if (!one(e, parts.at(-1))) return false;
+  let i = parts.length - 2; let a = e.parent;
+  while (i >= 0 && a && a !== root.parent) { if (one(a, parts[i])) i--; a = a.parent; }
+  return i < 0;
+}
+
+// The page of web/index.html, web/app.js in it, and its first load with the state.
+async function openPage(state) {
+  const body = new El('body'); const byId = {};
+  for (const id of ['totals', 'rail', 'main']) { byId[id] = new El(id === 'rail' ? 'nav' : id === 'main' ? 'main' : 'div'); byId[id].setAttribute('id', id); body.append(byId[id]); }
+  const storage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; };
+  const document = {
+    body, activeElement: body,
+    createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t), createTextNode: (t) => new Text(t),
+    getElementById: (id) => body.querySelector(`#${id}`), querySelector: (s) => body.querySelector(s), querySelectorAll: (s) => body.querySelectorAll(s),
+  };
+  const timers = []; const posts = [];
+  const ctx = vm.createContext({
+    document, localStorage: storage(), sessionStorage: storage(), console,
+    navigator: { clipboard: { writeText: async () => {} } }, location: { reload: () => { throw new Error('the page loaded itself again'); } },
+    // A POST of a mark is recorded; each other call gets the state.
+    fetch: async (url, opts) => { if (opts?.method) { posts.push(`${opts.method} ${url}`); return { ok: true, status: 204 }; } return { ok: true, json: async () => JSON.parse(JSON.stringify(state)) }; },
+    setInterval: () => 0, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
+    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(target) { this.fn([{ target }]); } disconnect() {} },
+    scrollY: 0, scrollTo: () => {},
+  });
+  ctx.window = ctx;
+  vm.runInContext(fs.readFileSync(path.join(REPO, 'web', 'app.js'), 'utf8'), ctx, { filename: 'web/app.js' });
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); // the first load() answers
+  const run = (code) => vm.runInContext(code, ctx);
+  return { byId, run, timers, posts };
+}
+// Each click and each toggle of the page as it is now. A handler that calls a function with no definition throws.
+async function useEach(page) {
+  const all = [...page.byId.rail.descendants(),...page.byId.main.descendants(), ...page.byId.totals.descendants()];
+  let n = 0;
+  for (const e of all) for (const [type, fns] of Object.entries(e.listeners)) for (const fn of fns) {
+    if (type === 'toggle') e.open = !e.open;
+    await fn({ type, target: e, currentTarget: e, preventDefault() {}, stopPropagation() {} }); n++;
+  }
+  for (const fn of page.timers.splice(0)) fn();
+  return n;
+}
+
+// A test machine with work on each part of the page: a main session with a background command and a pull request
+// with a CI run, a blocked runner item with its worktree on disk, an open queue item, a backlog, findings and limits.
+function fixture() {
+  const dirs = machine();
+  const iso = (minAgo) => new Date(Date.now() - minAgo * 60000).toISOString();
+  const p = repo(dirs, 'Shop', { 'README.md': 'x\n', '.gitignore': '.runner/\n', 'CLAUDE.md': 'a\n', '.github/workflows/gates.yml': 'name: gates\n', 'docs/backlog.md': '- **B1. Check the address.** The form takes a wrong code.\n' });
+  repo(dirs, 'Notes');
+  sh(p, 'git', 'remote', 'add', 'origin', 'https://github.com/Owner/Shop.git');
+  write(path.join(dirs.root, 'gh-prs.json'), JSON.stringify([{ number: 7, headRefName: 'fix/scan', state: 'OPEN', isDraft: false, title: 'Fix the scan', headRefOid: 'a'.repeat(40), createdAt: iso(20), updatedAt: iso(1), mergedAt: null, comments: [] }]));
+  write(path.join(dirs.root, 'gh-runs.json'), JSON.stringify([{ databaseId: 1, headBranch: 'fix/scan', workflowName: 'gates', status: 'in_progress', conclusion: '', event: 'pull_request', headSha: 'a'.repeat(40), createdAt: iso(4), updatedAt: iso(0) }]));
+  const gh = path.join(dirs.root, 'fake-gh');
+  fs.writeFileSync(gh, `#!/bin/sh\nif [ "$1" = pr ]; then exec cat "${dirs.root}/gh-prs.json"; fi\nif [ "$2" = list ]; then exec cat "${dirs.root}/gh-runs.json"; fi\necho '{"jobs":[]}'\n`, { mode: 0o755 });
+  process.env.CONTROL_GH_BIN = gh;
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  const use = (id, name, input, at) => ({ type: 'assistant', sessionId: 's1', entrypoint: 'cli', timestamp: at, uuid: `u-${id}`, cwd: p,
+    message: { id: `m-${id}`, model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'tool_use', id, name, input }] } });
+  write(path.join(dirs.claude, 'projects', encoded(p), 's1.jsonl'), line(use('t1', 'Bash', { command: 'gh pr checks 7 --watch', description: 'x', run_in_background: true }, iso(6)))
+    + line({ type: 'pr-link', sessionId: 's1', prNumber: 7, prUrl: 'https://github.com/Owner/Shop/pull/7', prRepository: 'Owner/Shop', timestamp: iso(5) })
+    + line(use('t2', 'Read', { file_path: '/x' }, iso(0))));
+  const wt = path.join(dirs.projects, '.worktrees', 'Shop', 'runner-38-address'); fs.mkdirSync(wt, { recursive: true });
+  write(path.join(p, '.runner', 'status.json'), JSON.stringify({ state: 'stopped', reason: 'each remaining item is blocked', runs: 1, at: '2026-11-28 10:10' }));
+  write(path.join(p, '.runner', 'queue.md'), '## [blocked] 38-address: Check the address\nDone when: the test passes.\n\n## [open] 39-export: Export the list\nDone when: a file comes.\n'
+    + '\n## [ci] 40-ci: Wait for the check\nDone when: x.\n\n## [held] 41-held: Keep it open\nDone when: x.\n');
+  write(path.join(p, '.runner', 'BLOCKED.md'), '## 38-address\nWhich customer?\n');
+  write(path.join(p, '.runner', 'sessions', 'run-1.json'), JSON.stringify({ item: '38-address', title: 'Check the address', run: 1, pid: 999999999, model: 'opus', worktree: wt,
+    start: iso(60), end: iso(0), stage: 'blocked', result: 'blocked', branch: 'feature/38-address', commits: 2, pushed: false, peakRssGb: 1.4, activity: 'Bash', blocker: 'x' }));
+  // An item at CI and a held item: their sessions ended, and their worktrees are gone.
+  for (const [item, n] of [['40-ci', 3], ['41-held', 4]]) write(path.join(p, '.runner', 'sessions', `run-${n}.json`), JSON.stringify({ item, title: item, run: n, pid: 999999999, model: 'opus',
+    worktree: path.join(dirs.projects, '.worktrees', 'Shop', `runner-${item}`), start: iso(50), end: iso(20), stage: item.slice(3), result: item.slice(3), branch: `feature/${item}`, commits: 1, pushed: true }));
+  // A live runner item: its process is this test, so the heavy sessions of the machine chart have one line.
+  const wt2 = path.join(dirs.projects, '.worktrees', 'Shop', 'runner-39-export'); fs.mkdirSync(wt2, { recursive: true });
+  write(path.join(p, '.runner', 'sessions', 'run-2.json'), JSON.stringify({ item: '39-export', title: 'Export the list', run: 2, pid: process.pid, model: 'opus', worktree: wt2,
+    start: iso(10), stage: 'building', branch: 'feature/39-export', commits: 0, pushed: false, peakRssGb: 1.2, activity: 'Edit' }));
+  saveWindows([{ name: 'five_hour', pct: 40, resets: Math.round(Date.now() / 1000) + 3600 }, { name: 'seven_day', pct: 63, resets: Math.round(Date.now() / 1000) + 86400 }]);
+  assert.deepEqual(scan().errors, []);
+  // A second sample of the machine, 5 minutes earlier: with one sample the chart draws only "No samples yet".
+  const db = openDb();
+  db.prepare('insert into samples (at, cpu_pct, mem_used_gb, mem_total_gb, runner_rss_gb) values (?, 30, 9, 16, 1.2)').run(iso(5));
+  // A claim of the first finding by the main session with its pull request: the claim line of the finding.
+  db.prepare('insert into claims (finding_id, root, pr, at, session_id) values ((select min(id) from findings where closed_at is null and project = ?), ?, 7, ?, ?)').run(p, p, iso(2), 's1');
+  db.prepare("insert into findings (key, project, category, severity, title, evidence, fix, first_seen, last_seen) values (?, ?, 'repo', 'cleanup', 'One more finding', 'e', 'f', ?, ?)").run(`${p}|extra`, p, iso(3), iso(0));
+  // The marks of the user: the first finding is seen, the last one is shelved (the buttons Not seen and Unshelve).
+  db.prepare('insert into finding_marks (finding_id, seen_at) select min(id), ? from findings where closed_at is null and project = ?').run(iso(1), p);
+  db.prepare('insert into finding_marks (finding_id, shelved_until) select max(id), ? from findings where closed_at is null and project = ?').run(new Date(Date.now() + 7 * 86400000).toISOString(), p);
+  return buildState(db, thresholds());
+}
+
+test('PAGE-1 (ACK-16) the page draws "All projects" and one project, each click and toggle works with no fault, and each button of a mark sends one POST', async () => {
+  const state = { ...fixture(), version: 'v1' };
+  const shop = state.projects.find((x) => x.name === 'Shop');
+  // The fixture reaches the parts of the page: if one of these is empty, the test draws less than it says.
+  assert.deepEqual([state.projects.length, shop.sessions.length, shop.sessions[0].changes.length, shop.workstreams.length, shop.workstreams.filter((w) => w.live).length, shop.upNext.length > 0,
+    shop.findings.filter((f) => f.claim).length, state.limits.length, state.machine.series.length, shop.findings.filter((f) => f.seen).length, shop.shelved.length], [2, 1, 1, 4, 1, true, 1, 2, 2, 1, 1]);
+  const page = await openPage(state);
+  const first = page.byId.totals.textContent;
+  // "All projects": a fault in a draw throws here, with its name, and is not hidden by the catch of load().
+  page.run("select('')");
+  assert.doesNotMatch(first, /fault|does not answer/, 'the first load drew the page');
+  assert.match(page.byId.main.textContent, /Shop/); assert.match(page.byId.rail.textContent, /Notes/);
+  assert.ok(await useEach(page) > 0, 'the page of all projects has controls');
+  // One project: the main session, its pull request, the runner card and the findings.
+  page.run("select('Shop')");
+  const text = page.byId.main.textContent;
+  for (const want of ['Main session', '38-address', 'Fix the scan', '39-export', 'At CI: the runner reads the check of its pull request.', 'Held: you keep this change open. No merge is due.']) assert.ok(text.includes(want), want);
+  assert.deepEqual(['40-ci', '41-held'].map((id) => page.byId.main.querySelectorAll('.strip').find((e) => e.parent.textContent.includes(id))?.getAttribute('aria-label')), ['Stage: CI, the runner reads it', 'Stage: held']);
+  assert.ok(page.byId.main.querySelector('.flow svg.wires'), 'the lines from the main session to its runner card');
+  assert.ok(await useEach(page) > 0, 'the page of a project has controls');
+  // ACK-16: each of the four buttons sends one POST to the path of its finding and its action.
+  page.run("select('Shop')");
+  const seenF = shop.findings.find((f) => f.seen); const other = shop.findings.find((f) => !f.seen); const shelvedF = shop.shelved[0];
+  const button = (id, label) => [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label && (e.parent.parent?.parent?.getAttribute('data-f') === id || e.parent.getAttribute('data-f') === id));
+  for (const [f, label, action] of [[other, 'Seen', 'seen'], [seenF, 'Not seen', 'unseen'], [other, 'Shelve 7 days', 'shelve'], [shelvedF, 'Unshelve', 'unshelve']]) {
+    page.posts.length = 0; const b = button(f.id, label); assert.ok(b, `${label} of ${f.id}`);
+    for (const fn of b.listeners.click) await fn({ type: 'click', target: b });
+    assert.deepEqual(page.posts, [`POST /api/findings/${f.id.slice(2)}/${action}`], label);
+  }
+  assert.match(page.byId.main.textContent, /Shelved \(1\)/);
+  // A load with the same state: the page draws only the header and the machine chart again.
+  await page.run('load()');
+  page.run("select('Notes')");
+  assert.match(page.byId.main.textContent, /Notes/);
+  assert.doesNotMatch(page.byId.totals.textContent, /fault/);
+});

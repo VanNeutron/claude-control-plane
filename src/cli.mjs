@@ -34,22 +34,28 @@ if (cmd === 'scan') {
   for (const f of open.sort((a, b) => (a.severity < b.severity ? -1 : 1))) console.log(`[${f.severity}] ${f.project === 'global' ? 'global' : path.basename(f.project)} · ${f.category}: ${f.title}`);
   db.close();
 } else if (cmd === 'claim') {
-  // A session says that it works on a finding: bin/control claim F-12 [--pr 582]. The dashboard then shows the finding as "in work".
-  const id = Number(String(flag || '').replace(/^F-/i, '')); const prAt = process.argv.indexOf('--pr'); const pr = prAt > 0 ? Number(process.argv[prAt + 1]) : null;
-  const db = openDb(); const f = Number.isInteger(id) && db.prepare('select id, title, closed_at from findings where id = ?').get(id);
+  // A session says that it works on findings: bin/control claim F-12 [F-13 ...] [--pr 582]. The dashboard then shows each finding as "in work".
+  const args = process.argv.slice(3); const prAt = args.indexOf('--pr'); const pr = prAt >= 0 ? Number(args[prAt + 1]) : null;
+  const ids = (prAt >= 0 ? [...args.slice(0, prAt), ...args.slice(prAt + 2)] : args);
+  const db = openDb();
   // The store keeps the project of the claim, and only a project that the scan knows: not the folder of the moment.
-  let root = ''; try { root = execFileSync('git', [...GIT_SAFE, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not in a repository */ }
-  const project = root && (db.prepare('select path from projects where path = ?').get(root)?.path || db.prepare('select project from worktrees where path = ?').get(root)?.project);
+  // The main folder of the repository comes from git, so each worktree of a project works, whatever the name of its folder.
+  const git = (...a) => { try { return execFileSync('git', [...GIT_SAFE, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+  const common = git('rev-parse', '--path-format=absolute', '--git-common-dir'); const top = git('rev-parse', '--show-toplevel');
+  const known = (dir) => dir && db.prepare('select path from projects where path = ?').get(dir)?.path;
+  const project = known(common && path.dirname(common)) || known(top) || (top && db.prepare('select project from worktrees where path = ?').get(top)?.project);
   const fail = (text) => { console.log(text); process.exitCode = 1; };
-  if (!f) fail(`No finding ${flag}. Use the id from the text that the dashboard copied, for example F-12.`);
-  else if (f.closed_at) fail(`Finding F-${id} is closed: its condition is not true any more. Nothing to claim.`);
-  else if (prAt > 0 && !(Number.isInteger(pr) && pr > 0)) fail('Use: bin/control claim F-12 --pr 582');
+  if (!ids.length || (prAt >= 0 && !(Number.isInteger(pr) && pr > 0))) fail('Use: bin/control claim F-12 [F-13 ...] [--pr 582]');
   else if (!project) fail('Run this command in the folder of a project that the control plane monitors, or in a worktree of it.');
-  else {
-    root = project;
-    db.prepare('insert into claims (finding_id, root, pr, at) values (?, ?, ?, ?) on conflict(finding_id) do update set root = excluded.root, pr = coalesce(excluded.pr, claims.pr), at = excluded.at, session_id = null')
-      .run(id, root, pr, new Date().toISOString());
-    console.log(`Claimed F-${id}: ${f.title}${pr ? ` (pull request ${pr})` : ''}. The dashboard shows it as in work. ${pr ? '' : `When you open a pull request, run: bin/control claim F-${id} --pr <number>.`}`);
+  else for (const text of ids) {
+    const id = Number(String(text).replace(/^F-/i, '')); const f = Number.isInteger(id) && id > 0 && db.prepare('select id, title, closed_at from findings where id = ?').get(id);
+    if (!f) fail(`No finding ${text}. Use the id from the text that the dashboard copied, for example F-12. Nothing is claimed for it.`);
+    else if (f.closed_at) fail(`Finding F-${id} is closed: its condition is not true any more. Nothing to claim.`);
+    else {
+      db.prepare('insert into claims (finding_id, root, pr, at) values (?, ?, ?, ?) on conflict(finding_id) do update set root = excluded.root, pr = coalesce(excluded.pr, claims.pr), at = excluded.at, session_id = null')
+        .run(id, project, pr, new Date().toISOString());
+      console.log(`Claimed F-${id}: ${f.title}${pr ? ` (pull request ${pr})` : ''}. The dashboard shows it as in work. ${pr ? '' : `When you open a pull request, run: bin/control claim F-${id} --pr <number>.`}`);
+    }
   }
   db.close();
 } else if (cmd === 'brief') {
@@ -67,4 +73,4 @@ if (cmd === 'scan') {
   process.exitCode = await (await import('./demo.mjs')).demoCommand(flag);
 } else if (cmd === 'serve') {
   (await import('./server.mjs')).serve();
-} else console.log('Use: bin/control scan | status | brief [hours] | limits name=percent ... [--resets <time>] | serve | demo [port] | claim F-<id> [--pr <number>] | audit [project]');
+} else console.log('Use: bin/control scan | status | brief [hours] | limits name=percent ... [--resets <time>] | serve | demo [port] | claim F-<id> [F-<id> ...] [--pr <number>] | audit [project]');

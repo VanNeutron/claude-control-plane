@@ -43,8 +43,9 @@ One measured run of a small project: 30.5 seconds, 91762 input tokens (49632 fro
 ## 4. What the scan keeps (names and numbers only)
 1. A finding of the file is kept only if: the kind is one of the three words; the project is a project of the store or `global`; each file is an instruction file that the scan lists (imports and single rule files included); each line is a whole number from 1 to the line count of that file itself. Each other finding is dropped, and the count of dropped ones is kept.
 2. No other field of the file reaches the store. A test plants the secret in each field and in an unknown field.
-3. At most 50 findings for one project. A file above 1 MB is not read.
-4. The title, the evidence ("file A line n; file B line m") and the suggested fix come from the code of the scan, one fixed sentence for each kind.
+3. At most 50 places (one line, or one pair of lines) for one project. A file above 1 MB is not read.
+4. The title, the evidence ("file A line n; file B line m") and the suggested fix come from the code of the scan, one fixed sentence for each kind. A pair in one file has its own title ("a rule that is two times in <file>", "two rules that conflict").
+5. One finding for each project, kind and pair of files (one file for a `dead-reference`). Its evidence has one line for each pair of lines. Its key holds the kind and the names of the two files, in a fixed order, and no line number: an edit that moves a line keeps the finding. The title names the two files in the order of the first pair of the result file. A finding with a key of an older version (with line numbers) closes at the next good read of the result file.
 
 ## 5. The findings
 - Category `instructions`, severity `cleanup`. A cleanup finding sends no notification.
@@ -54,7 +55,7 @@ One measured run of a small project: 30.5 seconds, 91762 input tokens (49632 fro
 
 ## 6. Acceptance criteria (each is true or false)
 The reader:
-1. A result file with a conflict between two known instruction files gives one finding with both files and both line numbers.
+1. A result file with a conflict between two known instruction files gives one finding with both files and both line numbers. Three duplicate lines over one pair of files give one finding with three pairs of lines in its evidence, and the same input with moved line numbers keeps the same finding (AUDIT-12).
 2. A finding that names a file that is not an instruction file, a line above the line count, an unknown kind or an unknown project is dropped.
 3. The secret, planted in each field and in an unknown field of the file, is not in the store and not in the state of the page.
 4. A next result file with no findings closes the open audit findings.

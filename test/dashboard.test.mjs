@@ -95,6 +95,29 @@ test('DASH-3 the page puts each text of the store into the page as text, with no
   assert.equal(urls.length, 6); for (const u of urls) assert.match(u, /^url\(\/fonts\/IBMPlex(Sans|Mono)-(Regular|Medium|SemiBold)\.woff2\)$/, 'a style loads only a font file of this server');
 });
 
+test('DASH-4b a waiting item whose open pull request is a draft or says "not for merge" is held: no finding, and its card does not ask for a merge', () => {
+  const { dirs, p } = fixture();
+  const rec = (name, over) => write(path.join(p, '.runner', 'sessions', `${name}.json`), JSON.stringify({ item: name, title: `Title of ${name}`, run: 2, pid: 999999999, model: 'opus',
+    worktree: path.join(dirs.projects, '.worktrees', 'Shop', `runner-${name}`), start: new Date(Date.now() - 7200000).toISOString(), end: new Date().toISOString(), stage: 'waiting', result: 'waiting', commits: 1, pushed: true, ...over }));
+  rec('50-held', { branch: 'feature/50-held' }); rec('51-named', { branch: null, commits: 0, pushed: false }); rec('52-draft', { branch: 'feature/52-draft' });
+  rec('53-due', { branch: 'feature/53-due' }); rec('54-closed', { branch: null }); rec('55-merged', { branch: 'feature/55-merged' }); rec('56-names-merged', { branch: null });
+  fs.appendFileSync(path.join(p, '.runner', 'queue.md'), ['', '## [waiting] 50-held: The building', '', '## [waiting] 51-named: The conductor', 'Facts: The stop is built in pull request 184, not merged. See also pull request 9.',
+    '', '## [waiting] 52-draft: A draft', '', '## [waiting] 53-due: A change to merge', '', '## [waiting] 54-closed: Its pull request is closed', 'Do: Work on pull request #186.', '', '## [waiting] 55-merged: The user merged it', '', '## [waiting] 56-names-merged: It names a merged pull request of other work', 'Facts: see pull request 188.', ''].join('\n'));
+  const db = openDb(); const at = new Date().toISOString();
+  const pr = (number, branch, state, draft, title) => db.prepare('insert into prs (project, number, branch, state, draft, comments, title, updated_at) values (?, ?, ?, ?, ?, 0, ?, ?)').run(p, number, branch, state, draft, title, at);
+  pr(184, 'feature/50-held', 'OPEN', 0, 'feat: the building (Not for merge)'); pr(185, 'feature/52-draft', 'OPEN', 1, 'feat: a draft');
+  pr(187, 'feature/53-due', 'OPEN', 0, 'feat: a change'); pr(186, 'feature/x', 'CLOSED', 0, 'feat: old (not for merge)'); pr(188, 'feature/55-merged', 'MERGED', 0, 'feat: merged'); db.close();
+  assert.deepEqual(scan({ ci: false }).errors, []);
+  const st = buildState(openDb(), thresholds());
+  assert.deepEqual(st.findings.filter((f) => /waits for your merge/.test(f.title)).map((f) => f.title).sort(), ['Runner item 53-due waits for your merge', 'Runner item 54-closed waits for your merge', 'Runner item 56-names-merged waits for your merge'],
+    'a held item and an item whose branch has a merged pull request make no finding; an item with a plain open pull request, with a closed one, or that only names a merged one, does');
+  const cards = Object.fromEntries(st.projects[0].workstreams.map((w) => [w.item, w]));
+  assert.deepEqual(['50-held', '51-named', '52-draft', '53-due', '54-closed'].map((i) => [cards[i].waiting, cards[i].held]),
+    [[false, { pr: 184, draft: false }], [false, { pr: 184, draft: false }], [false, { pr: 185, draft: true }], [true, null], [true, null]]);
+  assert.deepEqual(['55-merged', '56-names-merged'].map((i) => [cards[i].waiting, cards[i].stage, cards[i].done]), [[false, 'merged', true], [true, 'merged', false]], 'the card of a merged item is done');
+  assert.deepEqual(['50-held', '51-named', '52-draft', '53-due'].map((i) => cards[i].stage), ['ci', 'ci', 'ci', 'merged'], 'the strip of a held card is at CI, not at the last stage');
+});
+
 test('DASH-4 a change that waits for the merge of the user is a "needs you" item, with its card at the last stage; a lost session keeps its card', () => {
   const { dirs, p } = fixture();
   const rec = (name, over) => write(path.join(p, '.runner', 'sessions', `${name}.json`), JSON.stringify({ item: name, title: `Title of ${name}`, run: 2, pid: 999999999, model: 'opus',

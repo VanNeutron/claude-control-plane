@@ -1,6 +1,6 @@
 # Claude Code control plane
 
-A read-only local dashboard over all Claude Code work on one Mac. It shows each project, each main session and subagent, each headless runner, the backlogs, git, CI, the load of the Mac and, if you turn it on, the limits of your Claude plan. A launchd job scans the Mac each 30 seconds with no model call and writes names and numbers into one SQLite file. A session hook logs the names and times of session events. Findings (repo, CI, runner, instructions, backlog, harness) open and close by themselves when their condition changes. A blocking finding gives one macOS notification. The dashboard is at http://127.0.0.1:4319/. It uses no npm package.
+A local dashboard over all Claude Code work on one Mac. It changes nothing in a project or in Claude Code; its one write is a mark on a finding (seen, or shelved for 7 days). It shows each project, each main session and subagent, each headless runner, the backlogs, git, CI, the load of the Mac and, if you turn it on, the limits of your Claude plan. A launchd job scans the Mac each 30 seconds with no model call and writes names and numbers into one SQLite file. A session hook logs the names and times of session events. Findings (repo, CI, runner, instructions, backlog, harness) open and close by themselves when their condition changes. A blocking finding gives one macOS notification. The dashboard is at http://127.0.0.1:4319/. It uses no npm package.
 
 ![The dashboard with the project Shop selected: plan limit, CPU and memory rings in the header, the project list and machine charts on the left, a main session card with two pull requests, three runner cards at different stages, and the findings, up next and context files below.](docs/img/dashboard.webp)
 
@@ -8,7 +8,7 @@ A read-only local dashboard over all Claude Code work on one Mac. It shows each 
 
 See it with fake data before you install: `bin/control demo` (then open http://127.0.0.1:4331/).
 
-`control-plane-spec.md` is the design. `docs/specs/` has the detail of the store, the scan and the audit.
+`control-plane-spec.md` is the design. `docs/specs/` has the detail of the store, the scan, the audit, the marks of a finding and the runner queue. `docs/backlog.md` has the open work.
 
 ## What it warns about
 
@@ -17,14 +17,14 @@ See it with fake data before you install: `bin/control demo` (then open http://1
 | repo | A `.env` file in a project (or one folder below) that git does not ignore. The file is never opened | 1, now |
 | repo | A worktree that a runner left behind; worktrees with no active work; merged branches that are not deleted; branches whose remote branch is gone; commits on no remote; no remote at all; changed files with no active session | 3, clean-up |
 | ci | The newest run of a workflow on the default branch is red. A run of the default branch is a run with the branch name of the default branch and the event `push`, `schedule` or `workflow_dispatch`; each other event (for example `pull_request` or `workflow_run`) can carry the branch name of a fork and never counts. The finding says how old the evidence is | 1, now |
-| ci | A run that takes more than twice its usual time and more than 10 minutes | 3, clean-up |
+| ci | A run that is active for more than twice the usual time of its workflow and more than 5 minutes; with fewer than 3 green runs of the workflow, more than 20 minutes. A workflow whose usual time on pull requests is above 5 minutes (`ciPrSlowMinutes`) | 3, clean-up |
 | harness | A runner item that is blocked on a question; a session that waits for a permission or for your input | 1, now |
-| harness | A runner item whose change waits for your merge | 2, today |
+| harness | A runner item whose change waits for your merge. An item that is held (the mark `[held]`, a draft pull request, or "not for merge" in its title), an item at CI (`[ci]`) and an item whose pull request is merged do not count | 2, today |
 | harness | A runner session that ended with no result; a scan with errors; a scan that takes more than 20 seconds; plan limits that are old or never came (only with `planLimits` on) | 3, clean-up |
 | backlog | A backlog file in a format that the parser cannot read | 3, clean-up |
-| instructions | A CLAUDE.md over 200 lines with its imports; a MEMORY.md over 200 lines or 25 KB; a path in backticks in an instruction file that is not on the disk; an audit finding (two rules that conflict, a duplicate rule, a rule that names a thing that is gone); no audit result for 9 days | 3, clean-up |
+| instructions | A CLAUDE.md over 200 lines with its imports; a MEMORY.md over 200 lines or 25 KB; a path in backticks in an instruction file that is not on the disk (not a path that git ignores, a name pattern such as `docs/NN-name.md`, a credentials file, or a line of a decision log); an audit finding (two rules that conflict, a duplicate rule, a rule that names a thing that is gone); no audit result for 9 days | 3, clean-up |
 
-A priority 1 finding gives one macOS notification, except a session that waits (Claude Code notifies for that itself). Each finding has a "Copy for Claude Code" button: a prompt with the evidence and the suggested fix. The control plane never fixes a thing itself.
+A priority 1 finding gives one macOS notification, except a session that waits (Claude Code notifies for that itself). Each finding has a "Copy for Claude Code" button: a prompt with the evidence and the suggested fix. Each finding also has the buttons "Seen" (it stays in its list and leaves the orange count) and "Shelve 7 days" (it leaves its list and gives no notification until the end of the 7 days). The control plane never fixes a thing itself.
 
 The runner panels read the files that a runner skill writes in `.runner/` of a project (`control-plane-spec.md`, section 3). With no such files, those panels stay empty.
 
@@ -96,8 +96,8 @@ All data is in `~/Library/Application Support/claude-control/` (folder mode 700,
 - **A hook runs in each Claude Code session.** It is async, has a time limit of 5 seconds and exits 0 on each error, so it cannot stop a session. It appends one line with names and times.
 - **Plan limits from Anthropic: off by default.** With `"planLimits": true` in `config/local.json`, the dashboard server reads the Claude Code sign-in token from the macOS keychain (item `Claude Code-credentials`) and sends it each 10 minutes to `https://api.anthropic.com/api/oauth/usage`. That address is not a documented API. Anthropic can change it or stop it at any time, and its use can be outside of what Anthropic supports. The token stays in the memory of the server: it is in no file, no log and no table, and it goes to that one address only. The server never renews it. While the switch is off, the server makes no keychain read and no request (test USAGE-5), and the header shows "plan limits: not configured". The status line helper and `bin/control limits` are ways to get the limits with no token.
 - **The audit starts `claude -p` runs by itself, and each run uses your plan usage.** With `"audit": true` in `config/local.json`, the scan starts one read-only run for a project when its instruction files changed and one time each week, at most one run each 10 minutes. The run reads the project folder and copies of your global instruction files in a temporary folder; it never gets `~/.claude` or your session transcripts. The default of this public version is **off**. `bin/control audit <project>` (or `global`) runs one audit by hand also when the switch is off.
-- **The dashboard has no sign-in.** It binds to 127.0.0.1 and refuses each other host name, but each local process and each user of the Mac can read it. It shows project names, branch names, titles and the resume command of each session.
-- **Text that an outsider can set reaches the copied prompt.** The names of workflows and jobs, and the branch names and titles of pull requests, come from GitHub. The "Copy for Claude Code" prompt marks the text of a finding as data, but read what you paste. The copied resume command puts the folder in single quotes.
+- **The dashboard has no sign-in.** It binds to 127.0.0.1 and refuses each other host name, but each local process and each user of the Mac can read it. It shows project names, branch names and titles. Each local process can also mark a finding as seen or shelve it for 7 days: the write endpoint refuses a request of another site (Host, Origin and Sec-Fetch-Site), but it has no token.
+- **Text that an outsider can set reaches the copied prompt.** The names of workflows and jobs, and the branch names and titles of pull requests, come from GitHub. The "Copy for Claude Code" prompt marks the text of a finding as data, but read what you paste.
 - **It runs git each 30 seconds in each repository of the projects folder.** Each call turns off `core.fsmonitor` and `log.showSignature`, so a repository config cannot make the scan start a program by these keys. A repository whose own `.git/config` and `.gitattributes` define a clean filter can still run that filter during `git status`, as it does when you run `git status` there yourself. Do not put a repository that you do not trust in the projects folder.
 - **It reads GitHub with your `gh` sign-in**, read only, each 10 minutes for a project with no work and each scan while a run is active.
 

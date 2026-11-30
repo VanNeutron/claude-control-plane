@@ -107,7 +107,10 @@ test('SCAN-2 (A3) no text of a session reaches the store: not a prompt, an answe
   fs.appendFileSync(eventsPath(), line({ at: new Date().toISOString(), event: 'PostToolUse', session_id: 's1', dir: p, cwd: deep, tool: `Bash ${SECRET}`, tool_input: SECRET, detail: SECRET, reason: `overdue account of ${SECRET}` })
     + line({ at: new Date().toISOString(), event: 'Stop', session_id: 's2', dir: deep, cwd: deep, source: SECRET.toLowerCase() === 'x' ? 'x' : `${SECRET} family` }));
   const db = run();
+  // A mark of the user on a finding (ACK-15): the table is in the dump, and it holds two times only.
+  db.prepare('insert into finding_marks (finding_id, seen_at, shelved_until) select min(id), ?, ? from findings').run(new Date().toISOString(), new Date(Date.now() + 7 * 86400000).toISOString());
   const all = dump(db);
+  assert.match(all, /finding_marks: \[\{"finding_id":\d+,"seen_at":"[^"]+","shelved_until":"[^"]+"\}\]/);
   assert.deepEqual(plain(db.prepare('select name, used_pct, resets_at from limits').all()), [{ name: 'seven_day', used_pct: 63, resets_at: '2100-01-01T00:00:00.000Z' }]);
   assert.ok(all.includes('38-address') && all.includes('claude-opus-5-5') && all.includes('permission_prompt'), 'the store is not empty: it holds the names and the numbers');
   assert.equal(db.prepare('select count(*) n from events').get().n, 7);

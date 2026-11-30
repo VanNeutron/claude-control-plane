@@ -11,7 +11,7 @@ import { scanCi } from './ci.mjs';
 import { scanBacklog } from './backlog.mjs';
 import { scanContext } from './context.mjs';
 import { scanLimits } from './limits.mjs';
-import { makeFindings, saveFindings } from './findings.mjs';
+import { makeFindings, saveFindings, openAuditFindings } from './findings.mjs';
 import { auditFindings } from './audit.mjs';
 import { startDue } from './audit-run.mjs';
 import { notifyNew } from './notify.mjs';
@@ -73,7 +73,7 @@ export function scan({ db: given, ci = true, limits: override = {} } = {}) {
     // GitHub can be slow. The scan has 30 seconds (spec section 4, rule 10): after 20, the other projects wait for the next scan.
     const idle = { left: 2 }; // at most two reads of projects with no work in one scan, so that the reads of many idle projects spread over several scans
     if (ci) for (const p of projects) { if (Date.now() - t0 > 20000) { errors.push('ci: no time left in this scan'); break; } step(`ci ${path.basename(p)}`, () => scanCi(db, p, now, limits.ciIdleMinutes, idle), false); }
-    const opened = step('findings', () => saveFindings(db, now, [...makeFindings(db, now, limits, backlogs, { errors: errors.filter((e) => !e.startsWith('ci: no time left')), ms: Date.now() - t0 }), ...(audit || [])]));
+    const opened = step('findings', () => saveFindings(db, now, [...makeFindings(db, now, limits, backlogs, { errors: errors.filter((e) => !e.startsWith('ci: no time left')), ms: Date.now() - t0 }), ...(audit || openAuditFindings(db))]));
     // The five longest steps of this scan, to see where the time goes (names and numbers).
     const result = { at: now, ms: Date.now() - t0, projects: projects.length, errors, steps: took.sort((x, y) => y[1] - x[1]).slice(0, 5).filter((x) => x[1] >= 100) };
     // After the commit and after the scan time: a notification is sent only for a finding that is in the store.

@@ -32,6 +32,8 @@ export function instructionFiles(project) {
 // control plane, so that a test machine is complete.
 function target(text, root) {
   if (/\s|[<*$…]|\.\.\./.test(text)) return null;
+  // A name pattern (docs/NN-name.md, snapshot-YYYY-MM-DD) and a credentials file are not files that must be there.
+  if (/(^|[/._-])(NN|XX|YYYY)([/._-]|$)/.test(text) || /credentials/i.test(path.basename(text))) return null;
   const t = text.replace(/:\d+(-\d+)?$/, '');
   let p; const pd = projectsSetting();
   if (t === '~/.claude' || t.startsWith('~/.claude/')) p = claudeDir() + t.slice(9);
@@ -47,15 +49,22 @@ function target(text, root) {
 }
 
 // Each text in backticks, outside a fenced code block, that is a path and is not on the disk: [line number, text].
+// A path of the project that git ignores is not dead: such a file (a local config, a data folder) is on the disk
+// only when a user makes it. When git fails, the path stays in the list.
 export function deadPaths(text, root) {
   const out = []; let fence = false;
   text.split('\n').forEach((l, i) => {
     if (/^\s*```/.test(l)) { fence = !fence; return; }
     if (fence) return;
-    for (const m of l.matchAll(/`([^`]+)`/g)) { const p = target(m[1], root); if (p && !fs.existsSync(p)) out.push([i + 1, m[1]]); }
+    for (const m of l.matchAll(/`([^`]+)`/g)) { const p = target(m[1], root); if (p && !fs.existsSync(p)) out.push([i + 1, m[1], p]); }
   });
-  return out;
+  // "data/" in .gitignore matches a folder only, and the folder is not there: the slash of the text says that it is one.
+  const rel = ([, t, p]) => { const r = root ? path.relative(root, p) : '..'; return !r || r.startsWith('..') ? null : r + (t.endsWith('/') ? '/' : ''); };
+  let live = null; try { live = new Set(notIgnored(root, [...new Set(out.map(rel).filter(Boolean))])); } catch { /* git failed: keep each path */ }
+  return out.filter((x) => !live || !rel(x) || live.has(rel(x))).map(([n, t]) => [n, t]);
 }
+// A decision log is a record: its old entries name things that are gone, and that is correct.
+const isRecord = (f) => path.basename(f).toLowerCase() === 'decisions.md';
 
 const shown = (f, project) => {
   if (project !== 'global' && f === path.join(claudeDir(), 'projects', encoded(project), 'memory', 'MEMORY.md')) return 'MEMORY.md';
@@ -94,7 +103,7 @@ export function auditFindings(db, projects, errors, limits = { audit: false }) {
   for (const project of ['global', ...projects]) {
     const root = project === 'global' ? null : project; const where = project === 'global' ? 'Global' : path.basename(project);
     for (const f of files.get(project)) {
-      const dead = deadPaths(read(f) || '', root); if (!dead.length) continue;
+      const dead = isRecord(f) ? [] : deadPaths(read(f) || '', root); if (!dead.length) continue;
       const name = shown(f, project);
       add(project, 'instructions', 'cleanup', `dead-paths:${name}`, `${where} ${name} names ${dead.length} path(s) that are not on the disk`,
         dead.slice(0, 5).map(([n, p]) => `line ${n}: ${p.slice(0, 200)}`).join('\n'), `In ${name}: correct each path, or remove the line if the file is gone.`);
@@ -117,9 +126,9 @@ export function auditFindings(db, projects, errors, limits = { audit: false }) {
 // The result file of the audit (docs/specs/phase-4-audit.md, sections 3 to 5; src/audit-run.mjs writes it). The scan only
 // reads it: no write, no move, no delete. Only names and numbers that the scan checks itself reach the store.
 export const auditPath = () => path.join(dataDir(), 'audit.json');
-const KINDS = { // one fixed sentence for each kind (section 4, rule 4)
-  conflict: { title: (w, a, b) => `${w} ${a} has a rule that conflicts with ${b}`, fix: 'Read both lines, keep the rule that is true and change or remove the other.' },
-  duplicate: { title: (w, a, b) => `${w} ${a} has a rule that is also in ${b}`, fix: 'Keep the rule in one file and remove the other copy.' },
+const KINDS = { // one fixed sentence for each kind (section 4, rule 4); a pair in one file has its own sentence
+  conflict: { title: (w, a, b) => a === b ? `${w} ${a} has two rules that conflict` : `${w} ${a} has a rule that conflicts with ${b}`, fix: 'Read both lines, keep the rule that is true and change or remove the other.' },
+  duplicate: { title: (w, a, b) => a === b ? `${w} ${a} has a rule that is two times in ${a}` : `${w} ${a} has a rule that is also in ${b}`, fix: 'Keep the rule in one file and remove the other copy.' },
   'dead-reference': { title: (w, a) => `${w} ${a} has a rule that names a thing that is gone`, fix: 'Correct the rule, or remove it if the thing is gone.' },
 };
 const MAX_BYTES = 1 << 20; const MAX_PER_PROJECT = 50; const STALE_DAYS = 9;
@@ -153,21 +162,29 @@ function sessionFindings(db, projects, files, limits) {
   const place = (m, x) => { if (!x || typeof x !== 'object' || typeof x.file !== 'string' || !path.isAbsolute(x.file)) return null;
     const f = m.get(path.resolve(x.file).toLowerCase()); return f && Number.isInteger(x.line) && x.line >= 1 && x.line <= f.lines ? { name: f.name, line: x.line } : null; };
 
-  const out = new Map(); const per = new Map(); let dropped = 0;
+  // One finding for each project, kind and pair of files (one file for a dead reference). Its key holds no line
+  // number, so an edit that moves a line keeps the finding; its evidence lists each pair of lines.
+  const out = new Map(); const seen = new Set(); const per = new Map(); let dropped = 0;
   for (const r of doc.findings) {
     const kind = r && typeof r === 'object' && typeof r.kind === 'string' && Object.hasOwn(KINDS, r.kind) ? r.kind : null;
     const project = typeof r?.project !== 'string' ? null : r.project === 'global' ? 'global' : byName.get(r.project.toLowerCase()) || null;
     const m = project && lookup(project); const a = m && place(m, r.a);
     const b = kind === 'dead-reference' ? (r.b === undefined ? true : null) : m && place(m, r.b);
     if (!kind || !a || !b || (per.get(project) || 0) >= MAX_PER_PROJECT) { dropped++; continue; }
+    // A pair in the other order is the same: the two places go in a fixed order, by file and then by line.
+    const [x, y] = b === true ? [a] : [a, b].sort((p, q) => (p.name < q.name ? -1 : p.name > q.name ? 1 : p.line - q.line));
+    const pair = `${project}|${kind}:${x.name}:${x.line}:${y ? `${y.name}:${y.line}` : ''}`;
+    if (seen.has(pair)) continue;
+    seen.add(pair); per.set(project, (per.get(project) || 0) + 1);
+    const key = `${project}|audit-session:${kind}:${y ? `${x.name}:${y.name}` : x.name}`;
+    // The title and the evidence name the two files in the order of the first pair of the result file.
     const where = project === 'global' ? 'Global' : path.basename(project);
-    // A pair in the other order is the same finding: the key holds the two places in a fixed order.
-    const key = `${project}|audit-session:${kind}:${(b === true ? [a] : [a, b]).map((x) => `${x.name}:${x.line}`).sort().join(':')}`;
-    if (out.has(key)) continue;
-    per.set(project, (per.get(project) || 0) + 1);
-    out.set(key, { key, project, category: 'instructions', severity: 'cleanup', title: KINDS[kind].title(where, a.name, b.name),
-      evidence: b === true ? `${a.name} line ${a.line}` : `${a.name} line ${a.line}; ${b.name} line ${b.line}`, fix: KINDS[kind].fix });
+    if (!out.has(key)) out.set(key, { key, project, category: 'instructions', severity: 'cleanup', title: KINDS[kind].title(where, a.name, b.name), first: a.name, lines: [], fix: KINDS[kind].fix });
+    const g = out.get(key); const [u, v] = y && x.name !== y.name && y.name === g.first ? [y, x] : [x, y];
+    const line = !v ? `${u.name} line ${u.line}` : u.name === v.name ? `${u.name} lines ${u.line} and ${v.line}` : `${u.name} line ${u.line}; ${v.name} line ${v.line}`;
+    g.lines.push([u.line, v?.line ?? 0, line]);
   }
-  setMeta(db, 'audit_session', JSON.stringify({ at: new Date(at).toISOString(), kept: out.size, dropped }));
-  return [...out.values(), ...stale];
+  const found = [...out.values()].map(({ lines, first, ...f }) => ({ ...f, evidence: lines.sort((p, q) => p[0] - q[0] || p[1] - q[1]).map((l) => l[2]).join('\n') }));
+  setMeta(db, 'audit_session', JSON.stringify({ at: new Date(at).toISOString(), kept: seen.size, dropped }));
+  return [...found, ...stale];
 }

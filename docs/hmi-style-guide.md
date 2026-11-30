@@ -49,7 +49,7 @@ There is no green. "CI green", "merged" and "pushed" are grey with a check icon.
 2. Needs you today: a change that waits for your merge (`waiting-merge:`).
 3. Clean-up: each cleanup finding.
 
-The pill of the header is the one place that says if something needs the user; a page has no second banner for it. It has three states: "Nothing needs you" (grey), "N need you today" (an orange outline), "N need you now" (filled orange). A click on it opens the most urgent finding. The rail shows the count of each project.
+The pill of the header is the one place that says if something needs the user; a page has no second banner for it. It has three states: "Nothing needs you" (grey), "N need you today" (an orange outline), "N need you now" (filled orange). A click on it opens the most urgent finding. The rail shows the count of each project. A finding that the user marked as seen keeps its shape and has the label "seen". It is not in a count and has no orange edge. A shelved finding is in the closed fold "Shelved (n)" at the end of its list (`docs/specs/finding-ack-shelve.md`).
 
 ## Movement
 The mark of a priority 1 finding that this browser did not show yet pulses slowly. A click on the finding, or on its project in the rail, stops it. With `prefers-reduced-motion`, a second outline replaces the pulse. Each line from a session to one of its cards flows slowly, in grey; with `prefers-reduced-motion` it is still. Nothing else moves.

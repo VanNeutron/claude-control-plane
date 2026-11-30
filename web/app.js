@@ -40,7 +40,7 @@ function mark(kind, size = 10, digit = null) {
   return svg;
 }
 // The mark of a finding: its priority as shape and digit. A priority 1 finding that this browser did not show pulses.
-function priorityMark(f) { const m = mark(`p${f.priority}`, 14, f.priority); m.removeAttribute('aria-hidden'); m.setAttribute('role', 'img'); m.setAttribute('aria-label', `priority ${f.priority}`); if (f.priority === 1 && !seen.has(f.id)) m.classList.add('pulse'); return m; }
+function priorityMark(f) { const m = mark(`p${f.priority}`, 14, f.priority); m.removeAttribute('aria-hidden'); m.setAttribute('role', 'img'); m.setAttribute('aria-label', `priority ${f.priority}`); if (f.priority === 1 && !f.seen && !seen.has(f.id)) m.classList.add('pulse'); return m; }
 const railMark = (p) => mark(p.priorities[0] ? 'p1' : p.priorities[1] ? 'p2' : p.active ? 'run' : 'idle', 8);
 // The icons: one path each, drawn with the colour of the text around it. An icon never stands alone: a number or a
 // word is beside it, or it has a label for a screen reader.
@@ -167,20 +167,48 @@ function changeBlock(c) {
     h('div', { class: 'chips' }, chip('branch', c.branch), c.done ? chip('check', 'merged') : [c.draft ? chip('file', 'draft') : null, ci, chip(c.reviewed ? 'check' : 'clock', c.reviewed ? 'review posted' : 'no review yet')]),
     h('div', { class: 'strip', role: 'img', 'aria-label': `Pull request ${c.number}: ${words}` }, state_strip(c)));
 }
+// The merged pull requests of a session are one bar: they need nothing from the user. A click opens the full block
+// of each one. An open bar stays open over a redraw.
+function mergedLine(list, id) {
+  if (!list.length) return null; const key = `merged|${id}`;
+  return h('details', { class: 'mrg', open: open.has(key), ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } },
+    h('summary', {}, chip('check', `${plural(list.length, 'pull request')} merged in the last 2 hours: ${list.map((c) => `#${c.number}`).reverse().join(', ')}`, 'dim')), list.map(changeBlock));
+}
 function state_strip(c) { return (state.changeStages || []).map((st, i) => h('span', { class: c.done || i < c.stageIndex ? 'done' : i === c.stageIndex ? `now${c.ciRed ? ' need' : ''}` : '' }, st)); }
 function claimLine(f) {
   const c = f.claim; if (!c) return null;
   const who = c.session ? `${c.sessionKind || 'a'} session ${c.session}${c.sessionEnded ? ' (ended)' : ''}` : 'a session (not identified yet)';
   return h('div', { class: 'inwork' }, mark('run', 8), ` In work by ${who}, claimed ${ago(c.at)} ago${c.pr && !c.change ? `, pull request ${c.pr}` : ''}`, c.change ? changeBlock(c.change) : null);
 }
-// A finding is one row: its priority mark, the project, the title and the age. A click opens the evidence, the fix
-// and the copy button (Level 3), and makes the finding seen. An open row stays open over a redraw.
+// The marks of the user (docs/specs/finding-ack-shelve.md): one POST, then a load of the state at once. The page
+// does not guess the state: the row changes when the server says so. A refusal shows in the header until the next mark.
+let markFault = '';
+async function markFinding(f, action) {
+  try { const r = await fetch(`/api/findings/${f.id.slice(2)}/${action}`, { method: 'POST' }); markFault = r.ok ? '' : r.status === 404 ? `${f.id} is no longer open.` : `${f.id} was not marked (${r.status}). Try again.`; }
+  catch { markFault = `${f.id} was not marked: the server does not answer.`; }
+  await load();
+  // A draw replaces the page: the keyboard focus goes back to the finding, or to the fold after a shelve.
+  (document.querySelector(`details[data-f="${f.id}"] summary`) || document.querySelector('details.shelf summary'))?.focus({ preventScroll: true });
+}
+const markButton = (f, action, label) => h('button', { class: 'copy', type: 'button', onclick: () => markFinding(f, action) }, label);
+// A finding is one row: its priority mark, the project, the title and the age. A click opens the evidence, the fix,
+// the copy button and the buttons Seen and Shelve (Level 3), and stops the pulse. An open row stays open over a redraw.
+// A seen finding keeps its shape and has the label "seen"; it is not in a count and has no orange edge.
 function findingRow(f, withProject) {
   const key = `finding|${f.id}`;
-  return h('details', { class: `frow${f.priority === 1 ? ' alarm' : ''}${f.id === target ? ' target' : ''}`, 'data-f': f.id, open: open.has(key), ontoggle: (e) => { if (e.target.open) { open.add(key); markSeen([f.id]); } else open.delete(key); } },
-    h('summary', {}, priorityMark(f), h('span', { class: `tt${f.priority === 3 ? ' low' : ''}` }, withProject ? `${f.project}: ${f.title}` : f.title), h('span', { class: 'age' }, ago(f.since))),
+  return h('details', { class: `frow${f.priority === 1 && !f.seen ? ' alarm' : ''}${f.id === target ? ' target' : ''}`, 'data-f': f.id, open: open.has(key), ontoggle: (e) => { if (e.target.open) { open.add(key); markSeen([f.id]); } else open.delete(key); } },
+    h('summary', {}, priorityMark(f), h('span', { class: `tt${f.priority === 3 ? ' low' : ''}` }, withProject ? `${f.project}: ${f.title}` : f.title), f.seen ? h('span', { class: 'tag' }, 'seen') : null, h('span', { class: 'age' }, ago(f.since))),
     h('div', { class: 'dt' }, h('div', { class: 'ev' }, f.evidence), h('div', { class: 'ev' }, `Fix: ${f.fix}`),
-      h('div', { class: 'ev' }, `${f.id} · ${f.category} · priority ${f.priority} · open for ${ago(f.since)}`), claimLine(f), copyButton('Copy for Claude Code', findingsPrompt([f], f.project))));
+      h('div', { class: 'ev' }, `${f.id} · ${f.category} · priority ${f.priority} · open for ${ago(f.since)}`), claimLine(f),
+      h('div', { class: 'marks' }, copyButton('Copy for Claude Code', findingsPrompt([f], f.project)), f.seen ? markButton(f, 'unseen', 'Not seen') : markButton(f, 'seen', 'Seen'), markButton(f, 'shelve', 'Shelve 7 days'))));
+}
+// The closed fold at the end of a list of findings: each shelved finding with its end date and the button Unshelve.
+function shelf(list, withProject, name) {
+  if (!list.length) return null;
+  const key = `shelved|${name}`;
+  return h('details', { class: 'shelf', open: open.has(key), ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } }, h('summary', {}, `Shelved (${list.length})`),
+    list.map((f) => h('div', { class: 'shelved', 'data-f': f.id }, ((m) => { m.removeAttribute('aria-hidden'); m.setAttribute('role', 'img'); m.setAttribute('aria-label', `priority ${f.priority}`); return m; })(mark(`p${f.priority}`, 14, f.priority)),
+      h('div', { class: 'tt' }, withProject ? `${f.project}: ${f.title}` : f.title, h('div', { class: 'age' }, `shelved until ${f.shelvedUntil.slice(0, 10)}`)), markButton(f, 'unshelve', 'Unshelve'))));
 }
 // All findings of one list as one prompt for Claude Code. The session checks them, then asks the user: do the work
 // now, or add it to the backlog. For the backlog, the session decides if the findings are one item or more.
@@ -248,10 +276,13 @@ function workstream(w, p, stages) {
     w.live && w.lastTool ? chip('term', w.lastTool, '', 'The last tool that the session used') : null, chip('branch', w.branch || 'no branch yet', w.branch ? '' : 'dim'),
     chip('commit', w.commits, w.commits ? '' : 'dim', plural(w.commits, 'commit')), chip(w.pushed ? 'check' : 'push', w.pushed ? 'pushed' : 'not pushed', w.pushed ? '' : 'dim'),
     w.ci ? chip('ci', `CI ${w.ci.minutes}${w.ci.usual ? ` of about ${w.ci.usual}` : ''} min`) : null, w.worktreeLeft ? chip('folder', 'worktree on disk', 'warn') : null, chip('model', w.model || 'model not known', 'dim')];
-  const strip = h('div', { class: 'strip', role: 'img', 'aria-label': `Stage: ${w.blocked ? 'blocked' : w.waiting ? 'waits for your merge' : w.stage}` }, stages.map((st, i) => h('span', { class: i < w.stageIndex || w.done ? 'done' : i === w.stageIndex ? `now${w.blocked || w.waiting ? ' need' : w.live ? ' live' : ''}` : '' }, st)));
+  const strip = h('div', { class: 'strip', role: 'img', 'aria-label': `Stage: ${w.blocked ? 'blocked' : w.waiting ? 'waits for your merge' : w.held ? 'held' : w.atCi ? 'CI, the runner reads it' : w.stage}` }, stages.map((st, i) => h('span', { class: i < w.stageIndex || w.done ? 'done' : i === w.stageIndex ? `now${w.blocked || w.waiting ? ' need' : w.live ? ' live' : ''}` : '' }, st)));
   return h('div', { class: `card ws ${kind}${w.live ? ' live' : ''}` }, h('div', { class: 't' }, mark(kind === 'today' ? 'p2' : kind), h('span', { class: 'tag' }, 'Runner'), h('span', { class: 'id' }, w.item), h('span', {}, w.title || '')), h('div', { class: 'chips' }, chips),
     w.blocked ? h('div', { class: 'q' }, icon('alert'), `Blocked: it waits for your decision. The question is in ${w.blockerFile}. Open ${p.name} in Claude Code and type /runner.`) : null,
-    w.waiting ? h('div', { class: 'q' }, icon('alert'), 'Its change waits for your merge.') : null, strip,
+    w.waiting ? h('div', { class: 'q' }, icon('alert'), 'Its change waits for your merge.') : null,
+    w.held ? h('div', { class: 'q held' }, w.held.mark ? `Held: you keep ${w.held.pr ? `pull request ${w.held.pr}` : 'this change'} open. No merge is due.`
+      : `Held: pull request ${w.held.pr} is ${w.held.draft ? 'a draft' : 'marked "not for merge"'}. No merge is due.`) : null,
+    w.atCi ? h('div', { class: 'q held' }, `At CI: the runner reads the check of ${w.atCi.pr ? `pull request ${w.atCi.pr}` : 'its pull request'}. Nothing is due from you.`) : null, strip,
     w.agents.length ? h('div', { class: 'kids' }, w.agents.map(subagent)) : null);
 }
 // A subagent of a main session: a card of the same form as a workstream, with its own label. It has no stages, so
@@ -302,8 +333,7 @@ function project(p) {
       chip('term', `${x.lastTool || 'activity'} ${ago(x.lastAt)} ago`, '', 'The last activity'),
       x.background.length ? chip('play', `${x.background.length} in background, ${ago(x.background[0])}`, '', 'Background commands that are still active, and the age of the oldest') : null,
       x.subagents ? chip('model', plural(x.subagents, 'subagent')) : null),
-    x.waiting ? h('div', { class: 'q' }, icon('alert'), `Waits for you: ${x.waiting.replace(/_/g, ' ')}`) : null, x.changes.map(changeBlock),
-    copyButton('Copy the command to open it', x.resume)))
+    x.waiting ? h('div', { class: 'q' }, icon('alert'), `Waits for you: ${x.waiting.replace(/_/g, ' ')}`) : null, x.changes.filter((c) => !c.done).map(changeBlock), mergedLine(x.changes.filter((c) => c.done), x.id)))
     : [h('div', { class: 'card main empty' }, h('b', {}, 'No main session'), p.runner ? `Runner: ${p.runner.active ? p.runner.state : `stopped (${p.runner.reason || 'no reason recorded'})`}` : 'No runner state in this project')];
   const fact = (name, text, level) => h('div', { class: 'fact' }, chip(name, text, level));
   return [
@@ -316,7 +346,7 @@ function project(p) {
     h('div', { class: 'flow' }, h('div', {}, sessions), h('div', {}, p.workstreams.map((w) => workstream(w, p, state.stages)), p.sessions.flatMap((x) => x.agents).map(subagent),
       p.workstreams.length + p.sessions.flatMap((x) => x.agents).length ? null : h('div', { class: 'meta' }, 'No workstream and no subagent. A runner item shows here from its start until it is merged and cleaned up. A subagent shows here while it works.')))),
     h('div', { class: 'cols' },
-      h('div', {}, findingsLabel(p.priorities), h('div', { class: `col first${p.priorities[0] ? ' alarm' : ''}` }, copyAll(p.findings, p.name), p.findings.length ? p.findings.map((f) => findingRow(f)) : h('div', { class: 'meta' }, 'Nothing is open.'))),
+      h('div', {}, findingsLabel(p.priorities), h('div', { class: `col first${p.priorities[0] ? ' alarm' : ''}` }, copyAll(p.findings, p.name), p.findings.length ? p.findings.map((f) => findingRow(f)) : h('div', { class: 'meta' }, 'Nothing is open.'), shelf(p.shelved, false, p.name))),
       h('div', {}, h('div', { class: 'label' }, `Up next · ${p.backlogFile || 'no backlog file'}`), h('div', { class: 'col' }, p.upNext.length ? p.upNext.map((it) => {
         const key = `${p.name}|${it.source}|${it.id}`;
         return h('details', { open: open.has(key), ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } }, h('summary', {}, h('span', { class: 'id' }, it.id), h('span', {}, it.title)),
@@ -362,14 +392,14 @@ function allProjects() {
       h('p', { class: 'meta' }, 'The categories friction and cost need checks that are not built yet. They show "no finding" until then.'),
       h('div', { class: 'label' }, 'Global context files'), h('div', { class: 'gf' }, state.globalFiles.map(contextRow))),
     h('div', { class: 'needs' }, findingsLabel(t.priorities),
-      h('div', { class: `col first${t.priorities[0] ? ' alarm' : ''}` }, copyAll(state.findings, ''), state.findings.length ? state.findings.map((f) => findingRow(f, true)) : h('div', { class: 'meta' }, 'Nothing is open.')))),
+      h('div', { class: `col first${t.priorities[0] ? ' alarm' : ''}` }, copyAll(state.findings, ''), state.findings.length ? state.findings.map((f) => findingRow(f, true)) : h('div', { class: 'meta' }, 'Nothing is open.'), shelf(state.shelved, true, '')))),
   ];
 }
 // The line in the header changes at each load. The rest of the page is drawn again only when the store changed,
 // so the keyboard focus, a text selection and an open row stay where they are.
 function drawTotals() {
   const m = state.machine; const t = state.totals; const scanAge = state.lastScan ? Math.round((Date.now() - Date.parse(state.lastScan.at)) / 1000) : null;
-  const memPct = m ? Math.round(100 * m.memUsedGb / m.memTotalGb) : 0; const [p1, p2] = t.priorities; const urgent = state.findings.find((f) => f.priority < 3);
+  const memPct = m ? Math.round(100 * m.memUsedGb / m.memTotalGb) : 0; const [p1, p2] = t.priorities; const urgent = state.findings.find((f) => f.priority < 3 && !f.seen);
   document.getElementById('totals').replaceChildren(
     h('div', { class: 'limits' }, ...((state.limits || []).length || state.planLimits ? (state.limits || []).map(limitRing) : [limitsOff()]),
       m ? ring(Math.round(m.cpuPct), 'cpu', state.levels.cpu, `CPU of the Mac: ${Math.round(m.cpuPct)} percent`, 'CPU of the Mac, all cores') : null,
@@ -378,6 +408,7 @@ function drawTotals() {
     // if it is here, or on "All projects".
     p1 ? h('button', { type: 'button', class: 'pill alarm', title: `${urgent.project}: ${urgent.title}`, onclick: () => goTo(urgent) }, icon('alert', 15), `${p1} need${p1 === 1 ? 's' : ''} you now`, p2 ? h('span', { class: 'today' }, `· ${p2} today`) : null)
       : p2 ? h('button', { type: 'button', class: 'pill soon', title: `${urgent.project}: ${urgent.title}`, onclick: () => goTo(urgent) }, mark('p2', 12), `${p2} need${p2 === 1 ? 's' : ''} you today`) : h('span', { class: 'pill calm' }, icon('check', 15), 'Nothing needs you'),
+    ...(markFault ? [chip('alert', markFault, 'need')] : []),
     chip('play', plural(t.runners, 'runner'), t.runners ? '' : 'dim'),
     scanAge == null ? chip('alert', 'no scan yet', 'need') : scanAge > 120 ? chip('alert', `the last scan was ${dur(Math.round(scanAge / 60))} ago: the background scan is not active`, 'need') : chip('clock', `scan ${scanAge} s ago`, 'dim', `The scan took ${(state.lastScan.ms / 1000).toFixed(1)} s.${(state.lastScan.steps || []).length ? ` Longest steps: ${state.lastScan.steps.map(([n, ms]) => `${n} ${(ms / 1000).toFixed(1)} s`).join(', ')}.` : ''}`));
 }

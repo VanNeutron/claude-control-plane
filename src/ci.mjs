@@ -80,8 +80,9 @@ export function scanIssues(db, project) {
   return 'read';
 }
 
-// The usual time of a workflow of a project: the median of its last green runs, in seconds, or null.
-export function usualSeconds(db, project, workflow) {
-  const d = db.prepare("select duration_s from ci_runs where project = ? and workflow = ? and status = 'completed' and conclusion = 'success' order by created_at desc limit 15").all(project, workflow).map((r) => r.duration_s).sort((a, b) => a - b);
+// The usual time of a workflow of a project: the median of its last green runs, in seconds, or null. With an event
+// (for example "pull_request"), only the runs that this event started count.
+export function usualSeconds(db, project, workflow, event = null) {
+  const d = db.prepare("select duration_s from ci_runs where project = ? and workflow = ? and status = 'completed' and conclusion = 'success' and (? is null or event = ?) order by created_at desc limit 15").all(project, workflow, event, event).map((r) => r.duration_s).sort((a, b) => a - b);
   return d.length >= 3 ? d[Math.floor(d.length / 2)] : null;
 }

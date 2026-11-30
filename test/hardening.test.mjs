@@ -9,7 +9,7 @@ import { openDb } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
 import { thresholds, projectsDir, ghBin, neverOpen, REPO } from '../src/paths.mjs';
 import { makeFindings } from '../src/findings.mjs';
-import { buildState, shq } from '../src/view.mjs';
+import { buildState } from '../src/view.mjs';
 import { plan, runAudit } from '../src/audit-run.mjs';
 
 test('HARD-1 only a push, schedule or workflow_dispatch run counts for the default branch: a fork run named "main" neither opens a false red nor hides a real red', () => {
@@ -66,18 +66,17 @@ test('HARD-2 bin/install --print gives the agents the folder of the node of the 
   assert.equal(none.status, 1); assert.match(none.stdout, /No node in PATH/);
 });
 
-test('HARD-3 the copied resume command keeps a hostile folder name as text', () => {
+test('HARD-3 the state gives no shell command for a session: a hostile folder name does not reach the page', () => {
   const dirs = machine(); const p = repo(dirs, 'Shop');
   assert.deepEqual(scan({ ci: false }).errors, []);
   const cwd = path.join(p, "it's $(touch PWNED1) `touch PWNED2` \"x\"");
   const db = openDb(); const now = new Date().toISOString();
   db.prepare("insert into sessions (id, project, cwd, kind, first_at, last_at) values ('abc-1', ?, ?, 'main', ?, ?)").run(p, cwd, now, now);
-  const resume = buildState(db, thresholds(), now).projects[0].sessions[0].resume; db.close();
-  assert.equal(resume, `cd ${shq(cwd)} && claude --resume 'abc-1'`);
-  // The shell prints the folder as it is and runs nothing of it.
-  const out = execFileSync('/bin/sh', ['-c', `printf '%s' ${shq(cwd)}`], { cwd: dirs.root, encoding: 'utf8' });
-  assert.equal(out, cwd);
-  assert.ok(!fs.existsSync(path.join(dirs.root, 'PWNED1')) && !fs.existsSync(path.join(dirs.root, 'PWNED2')));
+  const state = buildState(db, thresholds(), now); db.close();
+  // The session is on the page, so the check is not against an empty list.
+  assert.deepEqual(state.projects[0].sessions.map((s) => s.id), ['abc-1']);
+  assert.equal(state.projects[0].sessions[0].resume, undefined, 'a session card has no command to copy');
+  assert.ok(!JSON.stringify(state).includes('PWNED'), 'the folder of a session is not in the state');
 });
 
 test('HARD-4 a repository whose .git/config names a core.fsmonitor program or sets log.showSignature runs no program in a scan', () => {
