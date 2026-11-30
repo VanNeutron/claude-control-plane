@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { machine, repo, write, dump, SECRET } from './helpers.mjs';
 import { openDb } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
@@ -96,6 +96,8 @@ test('AUDIT-RUN-9 (criterion 9) a due audit runs in a process group of its own: 
   assert.ok(Date.now() - t0 < 2500, 'the scan did not wait for the run');
   assert.ok(fs.existsSync(path.join(dirs.data, 'audit.lock')), 'the scan wrote the lock with the process number of the run');
   for (let i = 0; i < 100 && !fs.existsSync(path.join(fake, 'pgid')); i++) await sleep(100);
+  const log = () => { try { return fs.readFileSync(path.join(dirs.data, 'audit.log'), 'utf8'); } catch { return '(no audit.log)'; } };
+  assert.ok(fs.existsSync(path.join(fake, 'pgid')), `the run reached the fake command within 10 s; audit.log: ${log()}`);
   const own = execFileSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
   assert.notEqual(fs.readFileSync(path.join(fake, 'pgid'), 'utf8').trim(), own, 'the command that the scan started is not in the process group of the scan');
   // A second scan while the run is active starts no second run.
@@ -106,6 +108,21 @@ test('AUDIT-RUN-9 (criterion 9) a due audit runs in a process group of its own: 
   for (let i = 0; i < 50 && fs.existsSync(path.join(dirs.data, 'audit.lock')); i++) await sleep(100);
   assert.ok(!fs.existsSync(path.join(dirs.data, 'audit.lock')), 'the run removed its lock');
   assert.match(fs.readFileSync(path.join(dirs.data, 'audit.log'), 'utf8'), /audit of global: ok in [\d.]+ s/);
+});
+
+// B16: the scan closes the store right after it starts the audit process, and the checkpoint of that close locks the
+// file. The audit process must wait for the lock: a first statement with no wait failed at once and stopped the run.
+test('AUDIT-RUN-9c a store that another process holds locked: openDb waits for the lock and does not fail at once', async () => {
+  const dirs = machine(); const file = path.join(dirs.root, 'locked.db');
+  const holder = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', `const { DatabaseSync } = require('node:sqlite');
+const d = new DatabaseSync(${JSON.stringify(file)}); d.exec('create table t (x); begin exclusive'); console.log('locked');
+setTimeout(() => { d.exec('commit'); d.close(); }, 700);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const ended = new Promise((r) => { holder.on('close', r); });
+  await new Promise((r) => { holder.stdout.once('data', r); });
+  const t0 = Date.now(); const db = openDb(file);
+  assert.ok(Date.now() - t0 >= 300, 'openDb waited for the lock of the other process');
+  assert.equal(db.prepare('pragma journal_mode').get().journal_mode, 'wal');
+  db.close(); await ended;
 });
 
 test('AUDIT-RUN-10 (criterion 10) the command line has no tool that writes, runs a command or uses the network, and no folder of reference/ or ~/.claude/projects/', async () => {
@@ -175,6 +192,16 @@ test('AUDIT-RUN-12 (criterion 12) an answer that is not JSON, an error exit or a
     assert.deepEqual(scan({ ci: false, db, limits: { audit: true } }).errors, [], `${what}: no error of the scan`);
     assert.ok(!fs.existsSync(path.join(s.fake, 'args')), `${what}: the scan started no second run`);
   }
+});
+
+// B16: setup() sets the time of each file of a test repository, also below .git. A git process in the background
+// (the automatic maintenance after a commit) made and removed .git/objects/maintenance.lock between the list and the change.
+test('AUDIT-RUN-12b a test repository starts no git work in the background', () => {
+  const dirs = machine(); const trace = path.join(dirs.root, 'trace.json'); process.env.GIT_TRACE2_EVENT = trace;
+  try { repo(dirs, 'Alpha'); } finally { delete process.env.GIT_TRACE2_EVENT; }
+  const ran = fs.readFileSync(trace, 'utf8');
+  assert.ok(ran.includes('"commit"'), 'the trace has the git calls of repo()');
+  assert.ok(!ran.includes('"maintenance"') && !ran.includes('"gc"'), 'no git maintenance and no git gc');
 });
 
 test('AUDIT-RUN-13 (criterion 13) the secret in the answer outside the findings is in neither the result file nor the store; the store has the seconds and the tokens', async () => {
