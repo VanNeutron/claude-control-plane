@@ -25,7 +25,11 @@ export const sh = (cwd, cmd, ...args) => execFileSync(cmd, args, { cwd, encoding
 export function repo(dirs, name, files = { 'README.md': 'x\n' }) {
   const dir = path.join(dirs.projects, name);
   for (const [f, text] of Object.entries(files)) write(path.join(dir, f), text);
-  sh(dir, 'git', 'init', '-q', '-b', 'main'); sh(dir, 'git', 'add', '-A'); sh(dir, 'git', 'commit', '-q', '-m', 'first');
+  sh(dir, 'git', 'init', '-q', '-b', 'main');
+  // No git work in the background: after a commit, git starts `git maintenance run --auto --detach`, which makes and
+  // removes .git/objects/maintenance.lock while a test can list and touch the files of the repository (B16).
+  sh(dir, 'git', 'config', 'gc.auto', '0'); sh(dir, 'git', 'config', 'maintenance.auto', 'false');
+  sh(dir, 'git', 'add', '-A'); sh(dir, 'git', 'commit', '-q', '-m', 'first');
   return dir;
 }
 // Each file below a folder with the hash of its content and its time of change: to prove that nothing changed.

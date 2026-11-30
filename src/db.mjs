@@ -50,7 +50,9 @@ export function openDb(file = dbPath()) {
   if (file === dbPath()) ensureDataDir();
   const db = new DatabaseSync(file);
   if (file !== ':memory:') fs.chmodSync(file, 0o600);
-  db.exec('pragma journal_mode = wal; pragma busy_timeout = 5000;');
+  // The wait first: while another process closes the store, its checkpoint locks the file, and a first statement with
+  // no wait fails at once with "database is locked" (B16: the audit process stopped before it started the command).
+  db.exec('pragma busy_timeout = 5000; pragma journal_mode = wal;');
   db.exec(SCHEMA);
   // A column that a later version added to a table of an older store.
   const column = (table, name, type) => { if (!db.prepare(`pragma table_info(${table})`).all().some((c) => c.name === name)) { try { db.exec(`alter table ${table} add column ${name} ${type}`); } catch { /* the scan and the server added it at the same moment */ } } };
