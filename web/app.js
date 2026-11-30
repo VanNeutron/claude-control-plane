@@ -201,7 +201,12 @@ function refocus(key, label, alt) {
 }
 // ops: the requests of one click, in their order: { body } (a new request) or { cancel } (the id of an open request).
 // back: { key, label } of the button for the focus after the draw; draft: the key of the form that a kept request closes.
+let sending = false; // a second click while the requests of a click are on the way sends nothing
 async function sendRequest(ops, back, draft) {
+  if (sending) return; sending = true;
+  try { await sendOps(ops, back, draft); } finally { sending = false; }
+}
+async function sendOps(ops, back, draft) {
   markFault = '';
   for (const { body, cancel } of ops) {
     const name = body ? `The request for ${body.itemId || 'a new item'}` : `Request ${cancel}`;
