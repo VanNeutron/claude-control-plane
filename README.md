@@ -2,7 +2,11 @@
 
 A read-only local dashboard over all Claude Code work on one Mac. It shows each project, each main session and subagent, each headless runner, the backlogs, git, CI, the load of the Mac and, if you turn it on, the limits of your Claude plan. A launchd job scans the Mac each 30 seconds with no model call and writes names and numbers into one SQLite file. A session hook logs the names and times of session events. Findings (repo, CI, runner, instructions, backlog, harness) open and close by themselves when their condition changes. A blocking finding gives one macOS notification. The dashboard is at http://127.0.0.1:4319/. It uses no npm package.
 
-<!-- screenshot -->
+![The dashboard with the project Shop selected: plan limit, CPU and memory rings in the header, the project list and machine charts on the left, a main session card with two pull requests, three runner cards at different stages, and the findings, up next and context files below.](docs/img/dashboard.webp)
+
+*Fake data.*
+
+See it with fake data before you install: `bin/control demo` (then open http://127.0.0.1:4331/).
 
 `control-plane-spec.md` is the design. `docs/specs/` has the detail of the store, the scan and the audit.
 

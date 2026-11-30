@@ -13,6 +13,7 @@ bin/control scan      # one scan now (the launchd agent does this each 30 second
 bin/control status    # print what the store holds
 bin/control brief     # what happened in the last 12 hours and what waits for the user
 bin/control limits seven_day=63 --resets 2026-12-01T12:00:00Z   # write the plan limits by hand
+bin/control demo      # the dashboard with made-up data from a temporary store, on http://127.0.0.1:4331/
 bin/control serve 4320   # a second dashboard on another port, for a look at a branch (never use 4319 for a test)
 bin/control claim F-12 --pr 582   # say that this session works on finding F-12; the dashboard then shows it as in work
 bin/control audit [project]   # one audit run with a model (uses plan usage)

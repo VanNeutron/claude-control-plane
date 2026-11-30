@@ -359,7 +359,7 @@ function allProjects() {
       h('table', { class: 'grid' }, h('thead', {}, h('tr', {}, h('th', { class: 'p', scope: 'col' }, 'Project'), state.categories.map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, state.projects.map((p) => h('tr', {}, h('td', { class: 'p' }, h('button', { type: 'button', onclick: () => select(p.name) }, railMark(p), p.name)),
           state.categories.map((c) => { const td = cell(p.health[c]); td.setAttribute('aria-label', `${p.name}, ${c}: ${{ ok: 'no finding', blocking: 'needs you now', today: 'needs you today', cleanup: 'clean-up' }[p.health[c]]}`); return td; }))))),
-      h('p', { class: 'meta' }, 'The categories friction and cost, and the conflicts between instruction files, need the audit, which is not built yet. They show "no finding" until then.'),
+      h('p', { class: 'meta' }, 'The categories friction and cost need checks that are not built yet. They show "no finding" until then.'),
       h('div', { class: 'label' }, 'Global context files'), h('div', { class: 'gf' }, state.globalFiles.map(contextRow))),
     h('div', { class: 'needs' }, findingsLabel(t.priorities),
       h('div', { class: `col first${t.priorities[0] ? ' alarm' : ''}` }, copyAll(state.findings, ''), state.findings.length ? state.findings.map((f) => findingRow(f, true)) : h('div', { class: 'meta' }, 'Nothing is open.')))),

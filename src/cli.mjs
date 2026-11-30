@@ -62,6 +62,9 @@ if (cmd === 'scan') {
 } else if (cmd === 'audit') {
   // bin/control audit [project]: one audit run with a model for the project (or global), or for the one that is due.
   process.exitCode = await (await import('./audit-run.mjs')).auditCommand(flag);
+} else if (cmd === 'demo') {
+  // bin/control demo [port]: the dashboard with made-up data from a temporary store (src/demo.mjs).
+  process.exitCode = await (await import('./demo.mjs')).demoCommand(flag);
 } else if (cmd === 'serve') {
   (await import('./server.mjs')).serve();
-} else console.log('Use: bin/control scan | status | brief [hours] | limits name=percent ... [--resets <time>] | serve | claim F-<id> [--pr <number>] | audit [project]');
+} else console.log('Use: bin/control scan | status | brief [hours] | limits name=percent ... [--resets <time>] | serve | demo [port] | claim F-<id> [--pr <number>] | audit [project]');
