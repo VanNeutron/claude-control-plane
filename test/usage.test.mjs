@@ -20,10 +20,10 @@ const ANSWER = { five_hour: null, seven_day: { utilization: 65 }, limits: [
 const answer = (status, body = ANSWER) => ({ status, json: async () => body });
 // A world for one poller: what the keychain gives, what Anthropic answers, and a record of each call.
 // expiresIn null: the keychain item has no end time (expiresAt 0). w.give, when set, replaces the list of tokens.
-function world({ tokens = [TOKEN], expiresIn = 3600000, reply = () => answer(200), hours } = {}) {
+function world({ tokens = [TOKEN], expiresIn = 3600000, reply = () => answer(200), hours, endAt } = {}) {
   const w = { clock: 1e12, keychainReads: 0, calls: [], saved: [], give: null };
   w.poll = makePoller({ now: () => w.clock, save: (windows) => w.saved.push(windows), ...(hours === undefined ? {} : { hours }),
-    keychain: () => { const token = w.give ? w.give() : tokens[Math.min(w.keychainReads, tokens.length - 1)]; w.keychainReads++; return token ? { token, expiresAt: expiresIn === null ? 0 : w.clock + expiresIn } : null; },
+    keychain: () => { const token = w.give ? w.give() : tokens[Math.min(w.keychainReads, tokens.length - 1)]; w.keychainReads++; return token ? { token, expiresAt: endAt ?? (expiresIn === null ? 0 : w.clock + expiresIn) } : null; },
     ask: async (url, options) => { w.calls.push({ url, auth: options.headers.Authorization, redirect: options.redirect }); return reply(w); } });
   return w;
 }
@@ -150,8 +150,8 @@ test('USAGE-8 a refusal at hour 10 and the same value again: the stop still come
   await pollFor(w, 12 * HOUR); assert.equal(w.calls.length, last, 'no request up to hour 36');
 });
 
-test('USAGE-9 a token with an end time 3 days ahead is sent until 1 minute before that end, as before', async () => {
-  const w = world({ expiresIn: 72 * HOUR });
+test('USAGE-9 a token with an end time 3 days ahead is sent until 1 minute before that end, as before (no 24-hour stop)', async () => {
+  const w = world({ endAt: 1e12 + 72 * HOUR }); // the keychain gives the same end time at each read, as a real token
   const words = await pollFor(w, 72 * HOUR - 10 * MIN);
   assert.ok(words.every((x) => x === 'read'), 'sent after 24 hours'); assert.equal(w.calls.length, 431);
   w.clock += 9 * MIN; // 72 h - 1 min: too old
@@ -204,7 +204,7 @@ test('USAGE-12 the finding limits-stale names "token too old", and the title of 
   const f = makeFindings(db, now.toISOString(), { ...thresholds(), planLimits: true }, new Map()).find((x) => x.key === 'global|limits-stale');
   db.close();
   assert.ok(f, 'the finding opens');
-  assert.match(f.evidence, /"token too old"/); assert.match(f.fix, /"token too old", the token has no end time and is older than 24 hours/);
+  assert.match(f.evidence, /"token too old"/); assert.match(f.fix, /"token too old", the token has no end time and is older than its limit/);
   const dim = limitRingTitle(70); const now2 = limitRingTitle(5);
   assert.ok(!dim.includes('each 10 minutes') && dim.includes('no new read: see the finding'), dim);
   assert.ok(now2.includes('each 10 minutes'), 'a ring that is not dim keeps the text');
