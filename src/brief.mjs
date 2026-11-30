@@ -26,7 +26,7 @@ export function buildBrief(db, { hours = 12, now = new Date().toISOString() } = 
   // A waiting session is held by the rule of the dashboard (heldPr): its open pull request is a draft or "not for merge".
   const waits = (result) => ended.filter((w) => w.result === result && !mergedPr(db, w.project, w.item));
   const atCi = waits('ci'); const waiting = waits('waiting'); const atMerge = waiting.filter((w) => !heldPr(db, w.project, w.item));
-  const held = ended.filter((w) => waits('held').includes(w) || (waiting.includes(w) && !atMerge.includes(w)));
+  const marked = waits('held'); const held = ended.filter((w) => marked.includes(w) || (waiting.includes(w) && !atMerge.includes(w)));
   const merged = ended.filter((w) => ['ci', 'waiting', 'held'].includes(w.result) && ![atCi, atMerge, held].some((list) => list.includes(w)));
   section('Waiting for CI', atCi.map(line));
   section('Waiting for a merge', atMerge.map(line));
