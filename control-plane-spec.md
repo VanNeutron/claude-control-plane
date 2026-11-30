@@ -38,7 +38,7 @@ A scan runs each 30 seconds, with no model call:
 - **Sessions.** A user-level hook reports each session event (start, end, stop, subagent start and stop, compaction, notification, tool use). The scan reads the session transcripts for model, context fill, compactions and token use.
 - **Runners.** The status records of section 3. CPU and memory of each runner tree with its child processes, and of the Mac.
 - **Git.** For each project: branches, worktrees, uncommitted changes, unpushed commits, merged branches that are not deleted, the state of the default branch.
-- **CI.** For each branch with work: queued, running (current job), passed, failed (failed job), with the run time against the recent runs of the same workflow.
+- **CI.** For each branch with work: queued, running (current job), passed, failed (failed job), with the run time against the recent runs of the same workflow. A run can hang when it is active for more than 2 times the usual time of its workflow, and not before 5 minutes; a workflow with fewer than 3 green runs has a limit of 20 minutes. A workflow whose usual time on pull requests is above 5 minutes is a finding too. The numbers are in `config/thresholds.json`.
 - **Backlog.** Each `docs/backlog.md` (or `backlog.md`, `BACKLOG.md`) as items with id, title, detail and status. A project with no backlog file can use its open GitHub issues.
 - **Context files.** Lines and bytes of the global and each project CLAUDE.md with its imports, the auto memory, the rules folders and decision logs, with a growth rate.
 
@@ -68,7 +68,7 @@ The dashboard ranks findings in three priorities: 1 is a blocking finding (needs
 
 ## 7. The audit
 
-Two checks need no model and run in each scan: a dead path in an instruction file, and a `.env` file that git does not ignore.
+Two checks need no model and run in each scan: a dead path in an instruction file, and a `.env` file that git does not ignore. A path that git ignores, a name pattern (`docs/NN-name.md`), a credentials file and each line of a decision log (`decisions.md`) give no dead-path finding. When this step of the scan fails, its open findings stay as they are: they do not close and open again, and a claim on one stays.
 
 With the switch `audit` on, the scan starts one `claude -p` run for a project when its instruction files changed (and the last change is 10 minutes old), and one time each week. The run can only read the instruction files. The scan reads its result file. `docs/specs/phase-4-audit.md` has the detail. A run uses plan usage.
 
@@ -82,7 +82,7 @@ A dark instrument-panel look that follows ISA-101 practice (`docs/hmi-style-guid
 - **Left rail.** All projects, grouped Active and Idle, each with a status mark and its counts. "All projects" is the first entry. A CPU and memory chart of the last 30 minutes.
 - **Project detail.** The facts of the project; the main sessions as cards, with a line to each workstream and subagent; each workstream card with item, model, time, memory, last tool, branch, commits, pushed or not, and a five-stage strip; the findings of the project, ranked; "Up next" from the queue and the backlog; the repo and the context files with size against limit.
 - **All projects.** One row for each project, a health grid (projects by the seven categories), the global context files, and one ranked list of all findings.
-- **Actions.** Each session card has its resume command. Each finding has a "Copy for Claude Code" button: a prompt with the evidence and the fix, which a session checks before it changes a file. The page is read-only.
+- **Actions.** Each finding has a "Copy for Claude Code" button: a prompt with the evidence and the fix, which a session checks before it changes a file. Each finding has the buttons Seen and Shelve 7 days (`docs/specs/finding-ack-shelve.md`); they are the one write of the page. A session card has no command to copy.
 
 ## 9. Thresholds
 

@@ -15,7 +15,7 @@ bin/control brief     # what happened in the last 12 hours and what waits for th
 bin/control limits seven_day=63 --resets 2026-12-01T12:00:00Z   # write the plan limits by hand
 bin/control demo      # the dashboard with made-up data from a temporary store, on http://127.0.0.1:4331/
 bin/control serve 4320   # a second dashboard on another port, for a look at a branch (never use 4319 for a test)
-bin/control claim F-12 --pr 582   # say that this session works on finding F-12; the dashboard then shows it as in work
+bin/control claim F-12 F-13 --pr 582   # say that this session works on findings F-12 and F-13; the dashboard then shows them as in work
 bin/control audit [project]   # one audit run with a model (uses plan usage)
 node --disable-warning=ExperimentalWarning --test "test/*.test.mjs"                               # all tests
 node --disable-warning=ExperimentalWarning --test --test-name-pattern "SCAN-2" "test/*.test.mjs"  # one test
@@ -25,7 +25,7 @@ node --disable-warning=ExperimentalWarning --test --test-name-pattern "SCAN-2" "
 
 ## Code
 
-`src/scan.mjs` calls one module for each source (`git`, `runner`, `sessions`, `machine`, `ci`, `backlog`, `context`, `limits`, `audit`), then `findings`. Each module writes its own tables in the one SQLite file (`src/db.mjs` has the schema). `src/view.mjs` makes the one JSON document of the dashboard from the store, `src/server.mjs` serves it with the files of `web/`, and `web/app.js` draws it. A test makes a whole machine in a temporary folder (`test/helpers.mjs`): the environment variables `CONTROL_PROJECTS_DIR`, `CONTROL_CLAUDE_DIR`, `CONTROL_DATA_DIR` and `CONTROL_GH_BIN` point the code at it. No test may start the real `claude`, read the real keychain, run `bin/install` without `--print`, or bind port 4319. Each git call uses `GIT_SAFE` (`src/git.mjs`).
+`src/scan.mjs` calls one module for each source (`git`, `runner`, `sessions`, `machine`, `ci`, `backlog`, `context`, `limits`, `audit`), then `findings`. Each module writes its own tables in the one SQLite file (`src/db.mjs` has the schema). `src/view.mjs` makes the one JSON document of the dashboard from the store, `src/server.mjs` serves it with the files of `web/` and has the one write of the page (the marks Seen and Shelve of a finding, `docs/specs/finding-ack-shelve.md`), and `web/app.js` draws it. A test makes a whole machine in a temporary folder (`test/helpers.mjs`): the environment variables `CONTROL_PROJECTS_DIR`, `CONTROL_CLAUDE_DIR`, `CONTROL_DATA_DIR` and `CONTROL_GH_BIN` point the code at it. No test may start the real `claude`, read the real keychain, run `bin/install` without `--print`, or bind port 4319. Each git call uses `GIT_SAFE` (`src/git.mjs`).
 
 All settings and limits are in `config/thresholds.json`, each with its source and the date of the last check. A user puts own values in `config/local.json` (gitignored); `thresholds()` in `src/paths.mjs` merges it. Tests set `CONTROL_LOCAL_CONFIG` to a file of the test machine.
 
@@ -35,7 +35,7 @@ All settings and limits are in `config/thresholds.json`, each with its source an
 
 ## Rules of the design (do not trade these away)
 
-- **Visibility only.** The control plane shows problems. It does not fix them. The user fixes them at the source, in Claude Code.
+- **Visibility only.** The control plane shows problems. It does not fix them. The user fixes them at the source, in Claude Code. The one write of the page is a mark on a finding (seen, or shelved for 7 days); do not add a second write endpoint without a spec and the explicit yes of the maintainer.
 - **No prompt goes into a live session.** All dialogue stays in Claude Code.
 - **Never write to instruction files.** The control plane reads CLAUDE.md files, rules, memory and decision logs of other projects. It reports a finding with evidence and a suggested fix in words.
 - **State first.** All data goes into one local store. The notifications, the brief and the dashboard are views of that store.

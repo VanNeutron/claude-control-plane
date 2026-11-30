@@ -1,0 +1,15 @@
+# Backlog
+
+The open work of the control plane. An item is its state and its next step; a done item is removed (git holds the history). The dashboard reads this file.
+
+## Open
+
+- **B1. Backlog edit from the page.** The page has one write: the marks of a finding. An edit of a backlog needs a second write endpoint with its guards, a rule for an edit at the same time as a runner, and one backlog format for all projects. **Next:** a spec, as `docs/specs/finding-ack-shelve.md` was for the marks.
+- **B2. The brief is not sent.** `bin/control brief` prints the brief. A blocking finding gives a macOS notification on the same Mac. **Next:** decide on a channel for another device; it is a new network call and needs the yes of the maintainer.
+- **B3. The window size of other models.** A model that is not in `contextWindowByModel` gets the default window. A session of such a model with a larger window shows a percent that is too high. **Next:** none: Claude Code does not record the window; add a model to `config/local.json` by hand.
+- **B4. The address of the plan limits is not documented.** With `planLimits` on, the dashboard server asks the address that Claude Code uses; an update of Claude Code can change it. A finding opens when the numbers are one hour old. **Next:** if Anthropic documents a way, use it.
+- **B5. A token with no end time is sent until Anthropic refuses it.** This is an open note of the security review of the plan limits. **Next:** a spec for the change of the token code, then the change.
+- **B6. A held runner item is found by two weak signs.** A `[waiting]` item is held when its open pull request is a draft or has "not for merge" in its title. An item with no branch takes the first pull request number of its queue text, which can be another pull request. An item that says "not for merge" only in its own text still shows "waits for your merge". The store keeps a merged pull request for 14 days only: if the mark `[waiting]` stays in the queue longer, the finding comes back. **Next:** a runner that writes the marks `[ci]` and `[held]` makes the guess unnecessary (`docs/specs/phase-1-runner.md`).
+- **B7. The brief counts the session results "ci" and "held" as a failure.** `src/brief.mjs` lists each ended session that is not "done" or "merged" under "Ended with no good result". **Next:** give "ci" and "held" their own line, or leave them out.
+- **B8. Four weak points of the rules for slow CI runs.** (1) The time of a run includes its wait for a GitHub runner or an approval, so a run that only waits can show as hung. (2) The rule for a slow workflow has no margin, so a workflow near 5 minutes can open and close its finding. (3) An older active run is not checked when a newer run of the same workflow and branch exists. (4) A run that leaves the newest 40 runs before it ends keeps its last state for up to 60 days. **Next:** correct a point only when it gives a false alarm.
+- **B9. The pictures of the README are older than the page.** `docs/img/` shows the page before the buttons Seen and Shelve and before the card of a held item. **Next:** make new pictures from `bin/control demo`.
