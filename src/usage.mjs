@@ -9,6 +9,8 @@
 // - Read only. This code never renews the token: a renewal by another program can sign Claude Code out.
 // - The token goes to ONE address, the constant below. No setting, no environment variable changes it.
 // - Only the percent, the reset time and a short name of each limit are kept (names and numbers).
+// - A token with no end time is sent for at most planLimitsTokenHours (24) from the first read of its value by this
+//   server. The start time is in memory only (docs/specs/plan-limits-token.md).
 import { execFileSync } from 'node:child_process';
 import { saveWindows } from './limits.mjs';
 import { thresholds } from './paths.mjs';
@@ -16,6 +18,13 @@ import { thresholds } from './paths.mjs';
 const ADDRESS = 'https://api.anthropic.com/api/oauth/usage'; // the address that Claude Code 2.1.330 asks for /usage
 const KEYCHAIN_ITEM = 'Claude Code-credentials';
 const KEYCHAIN_WAIT_MS = 30 * 60000; // after a token that is too old or refused: the next read of the keychain
+
+// The hours that a token with no end time is sent. A value that is not a number from 1 to 24 counts as 24, so a local
+// edit cannot remove the limit. A config that cannot be read also gives 24.
+export function tokenHours() {
+  let v; try { v = thresholds().planLimitsTokenHours; } catch { v = null; }
+  return typeof v === 'number' && v >= 1 && v <= 24 ? v : 24;
+}
 
 // The access token and its end time from the keychain item of Claude Code. The item has more (a renewal token, the
 // tokens of connectors): this function returns two values and drops the rest.
@@ -49,16 +58,24 @@ export function windowsOf(answer) {
 }
 
 // One poller. `deps` exist for the tests only: the real ones are the keychain, fetch and the clock.
-export function makePoller({ keychain = readKeychain, ask = fetch, now = () => Date.now(), save = saveWindows } = {}) {
-  let held = null; let nextKeychainRead = 0;
-  const fresh = () => held && (!held.expiresAt || held.expiresAt > now() + 60000);
-  const take = () => { if (now() < nextKeychainRead) return false; held = keychain(); nextKeychainRead = now() + KEYCHAIN_WAIT_MS; return fresh(); };
+export function makePoller({ keychain = readKeychain, ask = fetch, now = () => Date.now(), save = saveWindows, hours = tokenHours() } = {}) {
+  // last: the last token value from the keychain, its end time and the time of its first read. Only a different,
+  // non-empty value replaces it; a null read and a refusal keep it. held: the token that the server can send (last or null).
+  let held = null; let last = null; let nextKeychainRead = 0; const limitMs = hours * 3600000;
+  const fresh = () => held && (held.expiresAt ? held.expiresAt > now() + 60000 : now() < held.start + limitMs);
+  const tooOld = () => last && !last.expiresAt && now() >= last.start + limitMs;
+  const take = () => {
+    if (now() < nextKeychainRead) return false;
+    const got = keychain(); nextKeychainRead = now() + KEYCHAIN_WAIT_MS;
+    if (got && got.token !== last?.token) last = { token: got.token, expiresAt: got.expiresAt, start: now() };
+    held = got ? last : null; return fresh();
+  };
   const call = async () => ask(ADDRESS, { headers: { Authorization: `Bearer ${held.token}`, 'anthropic-beta': 'oauth-2025-04-20' }, redirect: 'error', signal: AbortSignal.timeout(15000) });
-  // It returns one word for the log: 'read', 'no token', 'refused', 'failed'. Never a text of the answer.
+  // It returns one word for the log: 'read', 'no token', 'token too old', 'refused', 'failed'. Never a text of the answer.
   return async function poll() {
     try {
       let justRead = false;
-      if (!fresh()) { if (!take()) return 'no token'; justRead = true; }
+      if (!fresh()) { if (!take()) return tooOld() ? 'token too old' : 'no token'; justRead = true; }
       let r = await call();
       // A refused token that this server held for a time: Claude Code has made a new one. Read the keychain one time
       // and try one time more. A token that came from the keychain in this same poll is not read again: the next

@@ -1,6 +1,6 @@
 # Spec: a sign-in token with no end time is used for 24 hours at most
 
-Tier: Sensitive. It changes how the dashboard server holds and sends the sign-in token of Claude Code (`src/usage.mjs`). Status: a draft. It waits for the yes of the maintainer (section 9) before the build.
+Tier: Sensitive. It changes how the dashboard server holds and sends the sign-in token of Claude Code (`src/usage.mjs`). Status: the maintainer agreed to the four essentials of section 9. Built in `src/usage.mjs`, `src/findings.mjs` and `web/app.js`; tests in `test/usage.test.mjs`.
 
 ## 1. The problem
 With `planLimits` on, `makePoller` in `src/usage.mjs` holds the token of the keychain item in memory and sends it each 10 minutes. `fresh()` is true for a token with an end time until 1 minute before that end. `readKeychain` gives `expiresAt` 0 when the item has no end time, and `fresh()` is then always true. So the server sends a token with no end time until Anthropic refuses it, with no limit in time. A token that leaked and that the user replaced in the keychain can stay in use while Anthropic accepts it.
@@ -46,6 +46,12 @@ The tests use the fake keychain, fetch and clock of `test/usage.test.mjs`.
 - **USAGE-11** A `planLimitsTokenHours` of 0, -5, "x" and 1000 in the local config each give the stop at 24 hours.
 - **USAGE-12** The finding `limits-stale` holds the words "token too old" in its detail, and the title of a dim ring does not say "each 10 minutes".
 - **USAGE-13** All tests pass, and the check `gates` is green.
+
+Decisions of the build (technical):
+- The limit is read one time, when the server makes the poller. A change of `planLimitsTokenHours` takes effect at the next start of the server. A config that cannot be read gives 24.
+- A value is valid only as a JSON number from 1 to 24. A string such as "12" counts as 24.
+- The same value with a different end time from the keychain is the same token: it keeps its first end time and its start time.
+- `README.md` is not in this build (the item names no change of it). Its line in section 7 stays open.
 
 Not in this spec (open for the maintainer): a token with an end time far ahead keeps the rule of today, so it is sent until that end. A start time that survives a restart (for example the change date of the keychain item) needs its own check.
 

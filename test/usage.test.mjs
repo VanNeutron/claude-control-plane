@@ -4,11 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { machine, repo, dump } from './helpers.mjs';
+import { machine, repo, dump, write } from './helpers.mjs';
 import { openDb } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
+import vm from 'node:vm';
 import { makePoller, windowsOf, startUsage } from '../src/usage.mjs';
-import { thresholds } from '../src/paths.mjs';
+import { thresholds, REPO } from '../src/paths.mjs';
 import { makeFindings } from '../src/findings.mjs';
 
 const TOKEN = 'fake-TOKEN-4471-not-real'; const TOKEN2 = 'fake-TOKEN-9902-not-real';
@@ -18,10 +19,11 @@ const ANSWER = { five_hour: null, seven_day: { utilization: 65 }, limits: [
   { kind: 'weekly_scoped', group: 'weekly', percent: 78, resets_at: '2100-01-01T00:00:00+00:00', scope: { model: { id: null, display_name: 'Fable' }, surface: null } }] };
 const answer = (status, body = ANSWER) => ({ status, json: async () => body });
 // A world for one poller: what the keychain gives, what Anthropic answers, and a record of each call.
-function world({ tokens = [TOKEN], expiresIn = 3600000, reply = () => answer(200) } = {}) {
-  const w = { clock: 1e12, keychainReads: 0, calls: [], saved: [] };
-  w.poll = makePoller({ now: () => w.clock, save: (windows) => w.saved.push(windows),
-    keychain: () => { const token = tokens[Math.min(w.keychainReads, tokens.length - 1)]; w.keychainReads++; return token ? { token, expiresAt: w.clock + expiresIn } : null; },
+// expiresIn null: the keychain item has no end time (expiresAt 0). w.give, when set, replaces the list of tokens.
+function world({ tokens = [TOKEN], expiresIn = 3600000, reply = () => answer(200), hours } = {}) {
+  const w = { clock: 1e12, keychainReads: 0, calls: [], saved: [], give: null };
+  w.poll = makePoller({ now: () => w.clock, save: (windows) => w.saved.push(windows), ...(hours === undefined ? {} : { hours }),
+    keychain: () => { const token = w.give ? w.give() : tokens[Math.min(w.keychainReads, tokens.length - 1)]; w.keychainReads++; return token ? { token, expiresAt: expiresIn === null ? 0 : w.clock + expiresIn } : null; },
     ask: async (url, options) => { w.calls.push({ url, auth: options.headers.Authorization, redirect: options.redirect }); return reply(w); } });
   return w;
 }
@@ -104,4 +106,106 @@ test('USAGE-5 the switch planLimits is off by default: the server reads no keych
   assert.ok(!makeFindings(db, later, thresholds(), new Map()).some((f) => /limits-(none|stale)/.test(f.key)), 'no finding while the switch is off');
   assert.ok(makeFindings(db, later, { ...thresholds(), planLimits: true }, new Map()).some((f) => f.key === 'global|limits-none'), 'the same store with the switch on gives the finding');
   db.close();
+});
+
+const HOUR = 3600000; const MIN = 60000;
+// Polls each 10 minutes for the given time; it returns the words of the polls.
+async function pollFor(w, ms) { const words = []; for (const end = w.clock + ms; w.clock < end; w.clock += 10 * MIN) words.push(await w.poll()); return words; }
+
+test('USAGE-6 a token with no end time is sent for 23 h 50 min, and the poll at 24 hours sends nothing and says "token too old"', async () => {
+  const w = world({ expiresIn: null });
+  const words = await pollFor(w, 24 * HOUR);
+  assert.equal(words.length, 144); assert.ok(words.every((x) => x === 'read'), 'each poll from 0 to 23 h 50 min sends the token');
+  assert.equal(w.calls.length, 144);
+  assert.equal(await w.poll(), 'token too old'); assert.equal(w.calls.length, 144, 'the poll at 24 hours sends nothing');
+});
+
+test('USAGE-7 after the stop, only a different value from the keychain starts the requests again; a null read does not', async () => {
+  let value = TOKEN; let nulls = 0; const w = world({ expiresIn: null }); w.give = () => { if (value === null) nulls++; return value; };
+  await pollFor(w, 24 * HOUR); const sent = w.calls.length; const reads = w.keychainReads;
+  const at = []; const words = [];
+  for (const end = w.clock + 48 * HOUR; w.clock < end; w.clock += 10 * MIN) {
+    if (w.clock >= end - 30 * HOUR && w.clock < end - 30 * HOUR + 30 * MIN) value = null; else value = TOKEN; // one null read
+    const before = w.keychainReads; words.push(await w.poll()); if (w.keychainReads > before) at.push(w.clock);
+  }
+  assert.equal(w.calls.length, sent, 'no request in 48 hours');
+  assert.ok(words.every((x) => x === 'token too old'), 'each poll says "token too old", also after the null read');
+  assert.ok(at.length >= 90 && at.every((t, i) => i === 0 || t - at[i - 1] >= 30 * MIN), 'at most one keychain read each 30 minutes');
+  assert.ok(w.keychainReads > reads); assert.equal(nulls, 1, 'the keychain gave null one time');
+  value = TOKEN2; const words2 = [];
+  for (let i = 0; i < 4; i++) { words2.push(await w.poll()); w.clock += 10 * MIN; }
+  assert.ok(words2.includes('read'), 'the next poll after the wait sends the new value');
+  assert.equal(words2.at(-1), 'read'); assert.equal(w.calls.at(-1).auth, `Bearer ${TOKEN2}`);
+  assert.ok(w.calls.slice(sent).every((c) => c.auth === `Bearer ${TOKEN2}`), 'the old value is never sent again');
+});
+
+test('USAGE-8 a refusal at hour 10 and the same value again: the stop still comes at hour 24 from the first read', async () => {
+  let refuse = false; const w = world({ expiresIn: null, reply: () => answer(refuse ? 401 : 200) });
+  await pollFor(w, 10 * HOUR);
+  refuse = true; assert.equal(await w.poll(), 'refused'); refuse = false;
+  const words = await pollFor(w, 14 * HOUR);
+  assert.ok(words.includes('read'), 'the same value is sent again after the wait');
+  const last = w.calls.length;
+  assert.equal(await w.poll(), 'token too old', 'the stop at hour 24'); assert.equal(w.calls.length, last);
+  await pollFor(w, 12 * HOUR); assert.equal(w.calls.length, last, 'no request up to hour 36');
+});
+
+test('USAGE-9 a token with an end time 3 days ahead is sent until 1 minute before that end, as before', async () => {
+  const w = world({ expiresIn: 72 * HOUR });
+  const words = await pollFor(w, 72 * HOUR - 10 * MIN);
+  assert.ok(words.every((x) => x === 'read'), 'sent after 24 hours'); assert.equal(w.calls.length, 431);
+  w.clock += 9 * MIN; // 72 h - 1 min: too old
+  assert.equal(await w.poll(), 'no token');
+});
+
+test('USAGE-10 after the stop, the token is in no file of the data folder, no table of the store and no line of the log of the server', async (t) => {
+  const dirs = machine(); repo(dirs, 'Shop'); fs.mkdirSync(dirs.data, { recursive: true });
+  let clock = Date.now(); const lines = [];
+  t.mock.method(console, 'log', (...a) => { lines.push(a.join(' ')); });
+  const timer = startUsage({ everyMs: 5, on: true, now: () => clock, keychain: () => ({ token: TOKEN, expiresAt: 0 }),
+    ask: async () => { clock += 25 * HOUR; return answer(200, { ...ANSWER, echo: TOKEN }); } });
+  try { await new Promise((r) => { setTimeout(r, 60); }); } finally { clearInterval(timer); }
+  t.mock.restoreAll();
+  assert.deepEqual(lines.map((l) => l.replace(/^\S+ /, '')), ['plan limits: read', 'plan limits: token too old']);
+  assert.ok(lines.every((l) => !l.includes(TOKEN)));
+  assert.deepEqual(scan({ ci: false }).errors, []);
+  const db = openDb(); assert.ok(dump(db).includes('seven_day') && !dump(db).includes(TOKEN)); db.close();
+  for (const f of fs.readdirSync(dirs.data)) assert.ok(!fs.readFileSync(path.join(dirs.data, f)).includes(TOKEN), `${f} holds the token`);
+});
+
+test('USAGE-11 a planLimitsTokenHours of 0, -5, "x" or 1000 in the local config gives the stop at 24 hours; 2 gives 2 hours', async () => {
+  machine();
+  for (const [value, stop] of [[0, 24], [-5, 24], ['x', 24], [1000, 24], [2, 2]]) {
+    write(process.env.CONTROL_LOCAL_CONFIG, JSON.stringify({ neverOpen: [], planLimitsTokenHours: value }));
+    const w = world({ expiresIn: null });
+    const words = await pollFor(w, stop * HOUR);
+    assert.ok(words.every((x) => x === 'read'), `${value}: sent until ${stop} hours`);
+    assert.equal(await w.poll(), 'token too old', `${value}: the stop at ${stop} hours`);
+  }
+});
+
+// The ring of one limit from web/app.js, drawn with a small fake page.
+function limitRingTitle(minutesOld) {
+  const el = (tag) => ({ tag, attrs: {}, kids: [], nodeType: 1, setAttribute(k, v) { this.attrs[k] = String(v); }, append(...k) { this.kids.push(...k); },
+    classList: { add() {}, remove() {}, contains: () => false }, addEventListener() {}, replaceChildren() {}, focus() {} });
+  const document = { createElement: el, createElementNS: (ns, tag) => el(tag), createTextNode: (t) => ({ nodeType: 3, t }), getElementById: () => el('div'), querySelector: () => null, querySelectorAll: () => [], body: el('body') };
+  const storage = { getItem: () => null, setItem() {} };
+  const ctx = vm.createContext({ document, localStorage: storage, sessionStorage: storage, fetch: () => new Promise(() => {}), setInterval: () => 0, setTimeout: () => 0, clearTimeout() {}, ResizeObserver: class { observe() {} disconnect() {} }, console, navigator: {} });
+  ctx.window = ctx;
+  vm.runInContext(fs.readFileSync(path.join(REPO, 'web', 'app.js'), 'utf8'), ctx);
+  ctx.seenAt = new Date(Date.now() - minutesOld * MIN).toISOString();
+  return vm.runInContext("state = { planLimits: true, levels: { plan: [70, 90] } }; limitRing({ name: 'seven_day', pct: 40, seenAt, resetsAt: null }).attrs.title", ctx);
+}
+
+test('USAGE-12 the finding limits-stale names "token too old", and the title of a dim ring does not say "each 10 minutes"', () => {
+  const dirs = machine(); fs.mkdirSync(dirs.data, { recursive: true });
+  const db = openDb(); const now = new Date();
+  db.prepare("insert into limits (name, used_pct, resets_at, seen_at) values ('seven_day', 40, null, ?)").run(new Date(now - 2 * HOUR).toISOString());
+  const f = makeFindings(db, now.toISOString(), { ...thresholds(), planLimits: true }, new Map()).find((x) => x.key === 'global|limits-stale');
+  db.close();
+  assert.ok(f, 'the finding opens');
+  assert.match(f.evidence, /"token too old"/); assert.match(f.fix, /"token too old", the token has no end time and is older than 24 hours/);
+  const dim = limitRingTitle(70); const now2 = limitRingTitle(5);
+  assert.ok(!dim.includes('each 10 minutes') && dim.includes('no new read: see the finding'), dim);
+  assert.ok(now2.includes('each 10 minutes'), 'a ring that is not dim keeps the text');
 });

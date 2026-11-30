@@ -3,6 +3,7 @@
   "ghPath": { "value": "/opt/homebrew/bin/gh", "source": "setting: the full path of the GitHub CLI; the launchd agent has no Homebrew folder in its PATH", "checked": "2026-11-29" },
   "neverOpen": { "value": [], "source": "setting: names of folders directly in the projects folder that the scan and the audit never open (for example a folder of reference material with private data)", "checked": "2026-11-29" },
   "planLimits": { "value": false, "source": "setting: true makes the dashboard server read the Claude Code sign-in token from the macOS keychain and ask an undocumented Anthropic address for the plan limits each 10 minutes (README, \"Know this before you install\")", "checked": "2026-11-29" },
+  "planLimitsTokenHours": { "value": 24, "source": "design: the hours that the dashboard server sends a sign-in token with no end time, from its first read; a value that is not a number from 1 to 24 counts as 24 (docs/specs/plan-limits-token.md)", "checked": "2026-11-30" },
   "claudeMdLines": { "value": 200, "source": "https://code.claude.com/docs/en/memory", "checked": "2026-11-28" },
   "contextWindowByModel": { "value": { "claude-fable-5-2": 1000000 }, "source": "setting: the context window in tokens of a model with a window that is not the default; check the model docs. A model that is not in this list has the default window", "checked": "2026-11-28" },
   "memoryMdLines": { "value": 200, "source": "https://code.claude.com/docs/en/memory", "checked": "2026-11-28" },
