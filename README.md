@@ -106,7 +106,7 @@ All data is in `~/Library/Application Support/claude-control/` (folder mode 700,
 This is one person's tool for one Mac. It is not supported, and it can change with no notice. It is tested on macOS with Node 26 only.
 
 - A few values are in the code, not in `config/thresholds.json`: the port 4319 (`src/server.mjs`), the data folder (`src/paths.mjs`), the `claude` path (`src/audit-run.mjs`, or the environment variable `CONTROL_CLAUDE_BIN`, which launchd does not pass), and the Homebrew fallback folders for Node.js in `bin/control`. The hooks take `jq` from `CONTROL_JQ_BIN`, because a hook needs `jq` to read the config file.
-- The context fill of a session uses the window size in `contextWindowByModel`; a model that is not in the list gets the default of 200,000 tokens.
+- The context fill of a session uses the window size in `contextWindowByModel`; the list holds the current models, each with 1,000,000 tokens. A model that is not in the list gets the default of 200,000 tokens. If you set `contextWindowByModel` in `config/local.json`, your list replaces the full list.
 - The backlog parser knows three formats (`src/backlog.mjs`).
 
 ## Development

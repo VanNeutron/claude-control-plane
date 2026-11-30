@@ -154,6 +154,18 @@ test('DASH-5 a session that the user left and a session that was only opened are
   assert.deepEqual([proj.workstreams.map((w) => [w.item, w.live]), proj.upNext.map((i) => i.id), proj.stats.queued], [[['38-address', true]], ['39-export'], 1]);
 });
 
+test('DASH-12 the context fill of a session uses the window of its model: 1M for each current model, the default for a model that is not in the list', () => {
+  const dirs = machine(); const p = repo(dirs, 'Shop');
+  write(path.join(dirs.data, 'events.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), event: 'Stop', session_id: 'now', dir: p })}\n`);
+  assert.deepEqual(scan({ ci: false }).errors, []);
+  const db = openDb(); const pct = (model) => {
+    assert.equal(db.prepare('update sessions set model = ?, context_tokens = 166500 where id = ?').run(model, 'now').changes, 1);
+    return buildState(db, thresholds()).projects[0].sessions[0].contextPct;
+  };
+  for (const m of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) assert.equal(pct(m), 17, m);
+  assert.equal(pct('claude-opus-4-6'), 83);
+});
+
 test('BRIEF-1 the brief names what needs the user first, then what the runners did, with no text of a session', async () => {
   const { dirs } = fixture(); const { buildBrief } = await import('../src/brief.mjs');
   const db = openDb();
