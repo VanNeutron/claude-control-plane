@@ -38,7 +38,7 @@ export function fillDemo(db, insert, now = Date.now()) {
     insert(db, 'worktrees', { project: p, path: p, branch: 'main', dirty_count: 0, is_main: 1, is_runner: 0 });
     insert(db, 'context_files', { project: p, path: 'CLAUDE.md', kind: 'claude_md', lines: name === 'Shop' ? 142 : 40 + i * 9, bytes: 9000 });
     // The usual time of CI: five green runs of about 5 minutes on main.
-    if (repo) for (let k = 0; k < 5; k++) insert(db, 'ci_runs', { project: p, run_id: 1000 * (i + 1) + k, branch: 'main', workflow: 'gates', status: 'completed', conclusion: 'success', event: 'push',
+    if (repo) for (let k = 0; k < 5; k++) insert(db, 'ci_runs', { fork: 0, project: p, run_id: 1000 * (i + 1) + k, branch: 'main', workflow: 'gates', status: 'completed', conclusion: 'success', event: 'push',
       sha: `${(i + 10).toString(16)}a1b2c3d4e5f6`, created_at: at(lastCommit[name] + 30 * k), updated_at: at(lastCommit[name] + 30 * k - 5), duration_s: 280 + 10 * k });
   });
   const shop = P('Shop'); const atlas = P('Atlas');
@@ -71,7 +71,7 @@ export function fillDemo(db, insert, now = Date.now()) {
     insert(db, 'backlog_items', { project: shop, source: 'docs/backlog.md', id, title: words.join(' '), detail: `${words.join(' ')}. Done when: a test proves it.`, status: 'open', position: i });
   });
   // The CI run of the workstream in CI: 3 minutes, the usual time is about 5.
-  insert(db, 'ci_runs', { project: shop, run_id: 9042, branch: 'feature/42-export', workflow: 'gates', status: 'in_progress', conclusion: null, event: 'pull_request',
+  insert(db, 'ci_runs', { fork: 0, project: shop, run_id: 9042, branch: 'feature/42-export', workflow: 'gates', status: 'in_progress', conclusion: null, event: 'pull_request',
     sha: 'c42c42c42c42', created_at: at(3), updated_at: at(0), duration_s: 185, current_job: 'tests', failed_job: null });
   // The runner session of that workstream, with one reviewer subagent.
   insert(db, 'sessions', { id: 'r42a9c1e-runner', project: shop, cwd: wt('42-export'), kind: 'runner', entrypoint: 'sdk-cli', model: 'claude-opus-5-5', first_at: at(64), last_at: at(1), context_tokens: 61000 });
@@ -87,11 +87,11 @@ export function fillDemo(db, insert, now = Date.now()) {
   // Two pull requests of the main session: one in CI, one green that waits for a review.
   insert(db, 'prs', { project: shop, number: 118, branch: 'fix/118-cart-total', state: 'OPEN', draft: 0, comments: 0, title: 'Round the cart total once', sha: 'a118a118a118',
     created_at: at(40), updated_at: at(2), merged_at: null });
-  insert(db, 'ci_runs', { project: shop, run_id: 9118, branch: 'fix/118-cart-total', workflow: 'gates', status: 'in_progress', conclusion: null, event: 'pull_request',
+  insert(db, 'ci_runs', { fork: 0, project: shop, run_id: 9118, branch: 'fix/118-cart-total', workflow: 'gates', status: 'in_progress', conclusion: null, event: 'pull_request',
     sha: 'a118a118a118', created_at: at(2), updated_at: at(0), duration_s: 120, current_job: 'build', failed_job: null });
   insert(db, 'prs', { project: shop, number: 117, branch: 'docs/117-setup', state: 'OPEN', draft: 0, comments: 0, title: 'Explain the local setup', sha: 'a117a117a117',
     created_at: at(95), updated_at: at(60), merged_at: null });
-  insert(db, 'ci_runs', { project: shop, run_id: 9117, branch: 'docs/117-setup', workflow: 'gates', status: 'completed', conclusion: 'success', event: 'pull_request',
+  insert(db, 'ci_runs', { fork: 0, project: shop, run_id: 9117, branch: 'docs/117-setup', workflow: 'gates', status: 'completed', conclusion: 'success', event: 'pull_request',
     sha: 'a117a117a117', created_at: at(70), updated_at: at(65), duration_s: 290, current_job: null, failed_job: null });
   for (const n of [117, 118]) insert(db, 'session_prs', { session_id: main, repo: 'example/shop', number: n, at: at(60) });
 

@@ -45,7 +45,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
   const change = (pr) => {
     // The newest run of EACH workflow on the head commit of the pull request: one red run makes the change red, also
     // when a later run of another workflow is green.
-    const newest = {}; for (const r of all('select * from ci_runs where project = ? and branch = ? and sha = ? order by created_at desc', pr.project, pr.branch, pr.sha)) if (!newest[r.workflow]) newest[r.workflow] = r;
+    const newest = {}; for (const r of all('select * from ci_runs where project = ? and branch = ? and sha = ? and fork = 0 order by created_at desc', pr.project, pr.branch, pr.sha)) if (!newest[r.workflow]) newest[r.workflow] = r;
     const runs = Object.values(newest); const hasCi = Boolean(all('select has_ci from projects where path = ?', pr.project)[0]?.has_ci);
     const run = runs.find((r) => r.status === 'completed' && r.conclusion !== 'success' && r.conclusion !== 'skipped') || runs.find((r) => r.status !== 'completed') || runs[0];
     const usual = run && run.status !== 'completed' ? usualSeconds(db, pr.project, run.workflow) : null;
@@ -88,7 +88,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
       .slice(0, 12);
     const queue = all('select * from queue_items where project = ?', p.path);
     const mine = findings.filter((f) => f.project === p.path);
-    const ciActive = all("select * from ci_runs where project = ? and status != 'completed' order by created_at desc", p.path);
+    const ciActive = all("select * from ci_runs where project = ? and status != 'completed' and fork = 0 order by created_at desc", p.path);
     const ciOf = (branch) => { const r = ciActive.find((x) => x.branch === branch); const usual = r && usualSeconds(db, p.path, r.workflow); return r ? { workflow: r.workflow, job: r.current_job, minutes: Math.round(r.duration_s / 60), usual: usual ? Math.round(usual / 60) : null } : null; };
     // Only a run of the default branch (DEFAULT_BRANCH_SQL in src/ci.mjs): a fork can name its branch like it.
     const mainRun = all(`select * from ci_runs where project = ? and ${DEFAULT_BRANCH_SQL} order by created_at desc limit 1`, p.path, p.default_branch)[0];

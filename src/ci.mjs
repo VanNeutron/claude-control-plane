@@ -1,4 +1,4 @@
-// The CI runs of a project, read from GitHub with `gh` (read only: `run list` and `run view`).
+// The CI runs of a project, read from GitHub with `gh` (read only: `api` with a GET of the runs, and `run view`).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -14,6 +14,14 @@ export const DEFAULT_BRANCH_EVENTS = ['push', 'schedule', 'workflow_dispatch'];
 export const isDefaultBranchRun = (r, defaultBranch) => r.branch === defaultBranch && DEFAULT_BRANCH_EVENTS.includes(r.event);
 // The same rule as SQL, for a query on ci_runs with the default branch as its parameter.
 export const DEFAULT_BRANCH_SQL = `branch = ? and event in (${DEFAULT_BRANCH_EVENTS.map((e) => `'${e}'`).join(', ')})`;
+// A run that a fork started: its head repository is not the repository, or it is gone (a deleted fork). The author of
+// the fork controls the workflow and job names of such a run, so no finding and no view shows them
+// (docs/specs/ci-fork-runs.md). The ids are not stored.
+export const isForkRun = (r) => r.headRepoId == null || r.headRepoId !== r.repoId;
+// The REST read of the runs: the same endpoint as `gh run list`. The filter keeps the fields of today and the two ids;
+// the other fields (the commit message, the actor, the names of the head repository) never reach the scan.
+export const RUNS_API = 'repos/{owner}/{repo}/actions/runs?exclude_pull_requests=true&per_page=40';
+export const RUNS_JQ = '[.workflow_runs[] | {databaseId: .id, headBranch: .head_branch, workflowName: .name, status, conclusion, event, headSha: .head_sha, createdAt: .created_at, updatedAt: .updated_at, headRepoId: .head_repository.id, repoId: .repository.id}]';
 const secs = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 1000));
 
 // Each scan while a run or a workstream is active; each `idleMinutes` if not (the rate limit of GitHub).
@@ -31,7 +39,7 @@ export function scanCi(db, project, now, idleMinutes, idle = { left: Infinity })
   scanIssues(db, project);
   if (!p.has_ci) { setMeta(db, `ci:${project}`, now); return 'no ci'; }
   let runs;
-  try { runs = gh(project, ['run', 'list', '--limit', '40', '--json', 'databaseId,headBranch,workflowName,status,conclusion,event,headSha,createdAt,updatedAt']); } catch { setMeta(db, `ci:${project}`, now); return 'read failed'; } // a project that GitHub refuses must not use an idle read in each scan
+  try { runs = gh(project, ['api', RUNS_API, '--jq', RUNS_JQ]); } catch { setMeta(db, `ci:${project}`, now); return 'read failed'; } // a project that GitHub refuses must not use an idle read in each scan
   setMeta(db, `ci:${project}`, now);
   for (const r of runs) {
     const old = db.prepare('select status, failed_job from ci_runs where project = ? and run_id = ?').get(project, r.databaseId);
@@ -46,7 +54,7 @@ export function scanCi(db, project, now, idleMinutes, idle = { left: Infinity })
     }
     insert(db, 'ci_runs', { project, run_id: r.databaseId, branch: r.headBranch, workflow: r.workflowName, status: r.status, conclusion: r.conclusion || null,
       event: r.event, sha: r.headSha, created_at: r.createdAt, updated_at: r.updatedAt,
-      duration_s: secs(r.createdAt, r.status === 'completed' ? r.updatedAt : now), current_job: current, failed_job: failed });
+      duration_s: secs(r.createdAt, r.status === 'completed' ? r.updatedAt : now), current_job: current, failed_job: failed, fork: isForkRun(r) ? 1 : 0 });
   }
   db.prepare('delete from ci_runs where project = ? and created_at < ?').run(project, new Date(Date.parse(now) - 60 * 86400000).toISOString());
   return 'read';
@@ -81,8 +89,8 @@ export function scanIssues(db, project) {
 }
 
 // The usual time of a workflow of a project: the median of its last green runs, in seconds, or null. With an event
-// (for example "pull_request"), only the runs that this event started count.
+// (for example "pull_request"), only the runs that this event started count. A fork run does not count.
 export function usualSeconds(db, project, workflow, event = null) {
-  const d = db.prepare("select duration_s from ci_runs where project = ? and workflow = ? and status = 'completed' and conclusion = 'success' and (? is null or event = ?) order by created_at desc limit 15").all(project, workflow, event, event).map((r) => r.duration_s).sort((a, b) => a - b);
+  const d = db.prepare("select duration_s from ci_runs where project = ? and workflow = ? and status = 'completed' and conclusion = 'success' and fork = 0 and (? is null or event = ?) order by created_at desc limit 15").all(project, workflow, event, event).map((r) => r.duration_s).sort((a, b) => a - b);
   return d.length >= 3 ? d[Math.floor(d.length / 2)] : null;
 }

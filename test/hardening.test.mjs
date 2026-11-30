@@ -18,7 +18,7 @@ test('HARD-1 only a push, schedule or workflow_dispatch run counts for the defau
   const db = openDb(); db.prepare('update projects set has_ci = 1').run();
   const now = new Date().toISOString(); const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const sha = db.prepare('select sha from commits where project = ? order by at desc limit 1').get(p).sha;
-  const add = db.prepare("insert into ci_runs (project, run_id, branch, workflow, status, conclusion, event, sha, created_at, updated_at, duration_s) values (?, ?, 'main', ?, ?, ?, ?, ?, ?, ?, 60)");
+  const add = db.prepare("insert into ci_runs (project, run_id, branch, workflow, status, conclusion, event, sha, created_at, updated_at, duration_s, fork) values (?, ?, 'main', ?, ?, ?, ?, ?, ?, ?, 60, 0)");
   const red = () => makeFindings(db, now, thresholds(), new Map()).filter((f) => f.key.includes('|ci-red:')).map((f) => f.title);
   const mainState = () => buildState(db, thresholds(), now).projects[0].overview.ci;
   let id = 0;

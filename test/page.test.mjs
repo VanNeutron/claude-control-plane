@@ -115,9 +115,9 @@ function fixture() {
   repo(dirs, 'Notes');
   sh(p, 'git', 'remote', 'add', 'origin', 'https://github.com/Owner/Shop.git');
   write(path.join(dirs.root, 'gh-prs.json'), JSON.stringify([{ number: 7, headRefName: 'fix/scan', state: 'OPEN', isDraft: false, title: 'Fix the scan', headRefOid: 'a'.repeat(40), createdAt: iso(20), updatedAt: iso(1), mergedAt: null, comments: [] }]));
-  write(path.join(dirs.root, 'gh-runs.json'), JSON.stringify([{ databaseId: 1, headBranch: 'fix/scan', workflowName: 'gates', status: 'in_progress', conclusion: '', event: 'pull_request', headSha: 'a'.repeat(40), createdAt: iso(4), updatedAt: iso(0) }]));
+  write(path.join(dirs.root, 'gh-runs.json'), JSON.stringify([{ databaseId: 1, headBranch: 'fix/scan', workflowName: 'gates', status: 'in_progress', conclusion: '', event: 'pull_request', headSha: 'a'.repeat(40), createdAt: iso(4), updatedAt: iso(0), headRepoId: 1, repoId: 1 }]));
   const gh = path.join(dirs.root, 'fake-gh');
-  fs.writeFileSync(gh, `#!/bin/sh\nif [ "$1" = pr ]; then exec cat "${dirs.root}/gh-prs.json"; fi\nif [ "$2" = list ]; then exec cat "${dirs.root}/gh-runs.json"; fi\necho '{"jobs":[]}'\n`, { mode: 0o755 });
+  fs.writeFileSync(gh, `#!/bin/sh\nif [ "$1" = pr ]; then exec cat "${dirs.root}/gh-prs.json"; fi\nif [ "$1" = api ]; then exec cat "${dirs.root}/gh-runs.json"; fi\nif [ "$1" = issue ]; then echo "[]"; exit; fi\necho '{"jobs":[]}'\n`, { mode: 0o755 });
   process.env.CONTROL_GH_BIN = gh;
   const line = (o) => `${JSON.stringify(o)}\n`;
   const use = (id, name, input, at) => ({ type: 'assistant', sessionId: 's1', entrypoint: 'cli', timestamp: at, uuid: `u-${id}`, cwd: p,

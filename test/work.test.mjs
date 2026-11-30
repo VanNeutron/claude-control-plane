@@ -13,12 +13,12 @@ import { buildState } from '../src/view.mjs';
 
 const line = (o) => `${JSON.stringify(o)}\n`;
 const iso = (minAgo) => new Date(Date.now() - minAgo * 60000).toISOString();
-// A fake `gh`: it prints gh-prs.json of the data folder for `pr list` and gh-runs.json for `run list`.
+// A fake `gh`: it prints gh-prs.json of the data folder for `pr list` and gh-runs.json for `api` (the runs, as the jq filter gives them).
 function fakeGh(dirs, prs, runs) {
   fs.mkdirSync(dirs.data, { recursive: true });
   write(path.join(dirs.root, 'gh-prs.json'), JSON.stringify(prs)); write(path.join(dirs.root, 'gh-runs.json'), JSON.stringify(runs));
   const bin = path.join(dirs.root, 'fake-gh');
-  fs.writeFileSync(bin, `#!/bin/sh\nif [ "$1" = pr ]; then exec cat "${dirs.root}/gh-prs.json"; fi\nif [ "$2" = list ]; then exec cat "${dirs.root}/gh-runs.json"; fi\necho '{"jobs":[]}'\n`, { mode: 0o755 });
+  fs.writeFileSync(bin, `#!/bin/sh\nif [ "$1" = pr ]; then exec cat "${dirs.root}/gh-prs.json"; fi\nif [ "$1" = api ]; then exec cat "${dirs.root}/gh-runs.json"; fi\nif [ "$1" = issue ]; then echo "[]"; exit; fi\necho '{"jobs":[]}'\n`, { mode: 0o755 });
   process.env.CONTROL_GH_BIN = bin;
 }
 function project(dirs) {
@@ -34,7 +34,7 @@ test('WORK-1 a main session shows its pull request with its stage, its open back
   const dirs = machine(); const p = project(dirs);
   fakeGh(dirs, [{ number: 7, headRefName: 'fix/scan', state: 'OPEN', isDraft: false, title: 'Fix the   image scan', headRefOid: 'a'.repeat(40), createdAt: iso(20), updatedAt: iso(1), mergedAt: null,
     comments: [{ author: { login: 'Owner' }, body: `review verdict about ${SECRET}` }, { author: { login: 'render[bot]' }, body: 'preview' }, { author: { login: 'github-actions' }, body: 'x' }] }],
-  [{ databaseId: 1, headBranch: 'fix/scan', workflowName: 'gates', status: 'in_progress', conclusion: '', event: 'pull_request', headSha: 'a'.repeat(40), createdAt: iso(4), updatedAt: iso(0) }]);
+  [{ databaseId: 1, headBranch: 'fix/scan', workflowName: 'gates', status: 'in_progress', conclusion: '', event: 'pull_request', headSha: 'a'.repeat(40), createdAt: iso(4), updatedAt: iso(0), headRepoId: 1, repoId: 1 }]);
   const file = path.join(dirs.claude, 'projects', encoded(p), 's1.jsonl');
   write(file, line({ ...use('toolu_wait1', 'Bash', { command: `gh pr checks 7 --watch # ${SECRET}`, description: `Wait for ${SECRET}`, run_in_background: true }, iso(6)), cwd: p })
     + line(use('toolu_wait2', 'Bash', { command: 'sleep 1', description: 'x', run_in_background: true }, iso(5)))
@@ -92,7 +92,7 @@ test('WORK-1 a main session shows its pull request with its stage, its open back
 
 test('WORK-2 a claim links a finding to the session and the pull request that work on it; the finding still closes by itself', () => {
   const dirs = machine(); const p = project(dirs); const old = 'b'.repeat(40);
-  const runs = [{ databaseId: 9, headBranch: 'main', workflowName: 'Image scan', status: 'completed', conclusion: 'failure', event: 'schedule', headSha: old, createdAt: iso(5 * 1440), updatedAt: iso(5 * 1440 - 3) }];
+  const runs = [{ databaseId: 9, headBranch: 'main', workflowName: 'Image scan', status: 'completed', conclusion: 'failure', event: 'schedule', headSha: old, createdAt: iso(5 * 1440), updatedAt: iso(5 * 1440 - 3), headRepoId: 1, repoId: 1 }];
   fakeGh(dirs, [{ number: 7, headRefName: 'fix/scan', state: 'OPEN', isDraft: false, title: 'x', headRefOid: 'a'.repeat(40), createdAt: iso(20), updatedAt: iso(1), mergedAt: null, comments: [] }], runs);
   write(path.join(dirs.claude, 'projects', encoded(p), 's1.jsonl'), line({ ...use('toolu_1', 'Bash', { command: 'x' }, iso(0)), cwd: p }));
   assert.deepEqual(scan().errors, []);
@@ -118,7 +118,7 @@ test('WORK-2 a claim links a finding to the session and the pull request that wo
   assert.deepEqual({ ...db.prepare('select root, pr from claims').get() }, { root: p, pr: 7 }); assert.ok(!dump(db).includes(SECRET));
   db.close();
   // A new run on main is green: the finding closes with no action in the control plane.
-  runs.unshift({ databaseId: 10, headBranch: 'main', workflowName: 'Image scan', status: 'completed', conclusion: 'success', event: 'workflow_dispatch', headSha: 'c'.repeat(40), createdAt: iso(1), updatedAt: iso(0) });
+  runs.unshift({ databaseId: 10, headBranch: 'main', workflowName: 'Image scan', status: 'completed', conclusion: 'success', event: 'workflow_dispatch', headSha: 'c'.repeat(40), createdAt: iso(1), updatedAt: iso(0), headRepoId: 1, repoId: 1 });
   fakeGh(dirs, [], runs); db = openDb(); db.prepare("delete from meta where key like 'ci:%'").run(); db.close();
   scan(); db = openDb();
   assert.ok(db.prepare('select closed_at from findings where id = ?').get(f.id).closed_at);

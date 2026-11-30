@@ -25,7 +25,7 @@ create table if not exists workstreams (project text, name text, item text, titl
 create table if not exists queue_items (project text, id text, status text, title text, backlog text, pr int, primary key (project, id));
 create table if not exists backlog_items (project text, source text, id text, title text, detail text, status text, position int, primary key (project, source, id));
 create table if not exists ci_runs (project text, run_id int, branch text, workflow text, status text, conclusion text, event text, sha text,
-  created_at text, updated_at text, duration_s int, current_job text, failed_job text, primary key (project, run_id));
+  created_at text, updated_at text, duration_s int, current_job text, failed_job text, fork int, primary key (project, run_id));
 create table if not exists context_files (project text, path text, kind text, lines int, bytes int, primary key (project, path));
 create table if not exists context_history (day text, project text, path text, lines int, bytes int, primary key (day, project, path));
 create table if not exists samples (at text primary key, cpu_pct real, mem_used_gb real, mem_total_gb real, runner_rss_gb real);
@@ -52,6 +52,7 @@ export function openDb(file = dbPath()) {
   // A column that a later version added to a table of an older store.
   const column = (table, name, type) => { if (!db.prepare(`pragma table_info(${table})`).all().some((c) => c.name === name)) { try { db.exec(`alter table ${table} add column ${name} ${type}`); } catch { /* the scan and the server added it at the same moment */ } } };
   column('sessions', 'last_msg', 'text'); column('sessions', 'bg_open', "text default '[]'"); column('subagents', 'parent_id', 'text'); column('queue_items', 'pr', 'int');
+  column('ci_runs', 'fork', 'int'); // no default: a row of an older store keeps null, and null counts as a fork run
   for (const ext of ['-wal', '-shm']) { try { fs.chmodSync(file + ext, 0o600); } catch { /* not there yet */ } }
   return db;
 }

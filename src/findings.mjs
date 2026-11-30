@@ -36,6 +36,8 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
     // CI
     const newest = {};
     for (const r of all('select * from ci_runs where project = ? order by created_at desc', P)) {
+      // A fork run (or a row of an older store, with null) makes no finding, and cannot hide a run of the repository.
+      if (r.fork !== 0) continue;
       // A run with the name of the default branch that is not a run of it (a fork can name its branch "main"): skip it.
       if (r.branch === p.default_branch && !isDefaultBranchRun(r, p.default_branch)) continue;
       const k = `${r.workflow}|${r.branch}`; if (newest[k]) continue; newest[k] = r;
@@ -61,7 +63,7 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
       }
     }
     // A workflow that is slow each time: the usual time of its green runs on pull requests is above the target.
-    for (const { workflow } of all("select distinct workflow from ci_runs where project = ? and event = 'pull_request'", P)) {
+    for (const { workflow } of all("select distinct workflow from ci_runs where project = ? and event = 'pull_request' and fork = 0", P)) {
       const usual = usualSeconds(db, P, workflow, 'pull_request');
       if (usual > limits.ciPrSlowMinutes * 60)
         add(P, 'ci', 'cleanup', `ci-pr-slow:${workflow}`, `${workflow} takes about ${minutes(usual)} min on a pull request; the target is ${limits.ciPrSlowMinutes} min`, `The median of its last green runs on pull requests is ${minutes(usual)} min.`,
