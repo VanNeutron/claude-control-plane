@@ -10,7 +10,7 @@ function titles(runs) {
   const dirs = machine(); const p = repo(dirs, 'Shop');
   assert.deepEqual(scan({ ci: false }).errors, []);
   let db = openDb(); const at = (i) => new Date(Date.now() - (runs.length - i) * 60000).toISOString();
-  runs.forEach(([workflow, event, status, seconds], i) => db.prepare('insert into ci_runs (project, run_id, branch, workflow, status, conclusion, event, sha, created_at, updated_at, duration_s) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  runs.forEach(([workflow, event, status, seconds], i) => db.prepare('insert into ci_runs (project, run_id, branch, workflow, status, conclusion, event, sha, created_at, updated_at, duration_s, fork) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)')
     .run(p, i + 1, 'feature/x', workflow, status, status === 'completed' ? 'success' : null, event, 'abc', at(i), at(i), seconds));
   db.close(); assert.deepEqual(scan({ ci: false }).errors, []);
   db = openDb(); const t = db.prepare("select title from findings where category = 'ci' and closed_at is null order by title").all().map((f) => f.title); db.close();

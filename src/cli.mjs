@@ -28,7 +28,7 @@ if (cmd === 'scan') {
     for (const w of ws) console.log(`    runner ${w.item}: ${w.stage}, ${w.model}, ${w.commits ?? 0} commit(s), peak ${w.peak_rss_gb ?? '?'} GB, ${w.branch || 'no branch'}`);
     for (const x of act) console.log(`    session ${x.id.slice(0, 8)} (${x.kind}): ${x.model || '?'}, context ${x.context_tokens} tokens, ${x.compactions} compaction(s), last ${x.last_at}${x.waiting ? `, WAITS: ${x.waiting}` : ''}`);
     // A run with the name of the default branch that is not a run of it (a fork) is not listed.
-    for (const r of all("select * from ci_runs where project = ? and status != 'completed'", p.path).filter((x) => x.branch !== p.default_branch || isDefaultBranchRun(x, p.default_branch))) console.log(`    CI ${r.workflow} on ${r.branch}: ${r.status}${r.current_job ? ` (${r.current_job})` : ''}, ${Math.round(r.duration_s / 60)} min`);
+    for (const r of all("select * from ci_runs where project = ? and status != 'completed' and fork = 0", p.path).filter((x) => x.branch !== p.default_branch || isDefaultBranchRun(x, p.default_branch))) console.log(`    CI ${r.workflow} on ${r.branch}: ${r.status}${r.current_job ? ` (${r.current_job})` : ''}, ${Math.round(r.duration_s / 60)} min`);
   }
   console.log('');
   for (const f of open.sort((a, b) => (a.severity < b.severity ? -1 : 1))) console.log(`[${f.severity}] ${f.project === 'global' ? 'global' : path.basename(f.project)} · ${f.category}: ${f.title}`);
