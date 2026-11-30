@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { machine, repo, write, sh, snapshot, dump, SECRET } from './helpers.mjs';
+import { machine, repo, write, sh, snapshot, dump, SECRET, fakeGhRest, restRun } from './helpers.mjs';
 import { openDb } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
 import { dbPath, eventsPath, REPO } from '../src/paths.mjs';
@@ -106,7 +106,14 @@ test('SCAN-2 (A3) no text of a session reaches the store: not a prompt, an answe
   // A line that another program put into the file does not get its text into the store either.
   fs.appendFileSync(eventsPath(), line({ at: new Date().toISOString(), event: 'PostToolUse', session_id: 's1', dir: p, cwd: deep, tool: `Bash ${SECRET}`, tool_input: SECRET, detail: SECRET, reason: `overdue account of ${SECRET}` })
     + line({ at: new Date().toISOString(), event: 'Stop', session_id: 's2', dir: deep, cwd: deep, source: SECRET.toLowerCase() === 'x' ? 'x' : `${SECRET} family` }));
-  const db = run();
+  // A CI run from a fork (FORK-6): the secret is in the names of its head repository and its owner, and in its commit message.
+  // A second run comes from a fork that is gone. The fake gives the full REST object; the real filter of the scan reads it.
+  sh(p, 'git', 'remote', 'add', 'origin', 'https://github.com/Owner/Shop.git'); write(path.join(p, '.github', 'workflows', 'gates.yml'), 'name: gates\n');
+  fakeGhRest(dirs, { runs: [restRun(21, { head_repository: { id: 2, full_name: `${SECRET}/fork`, owner: { login: SECRET } }, head_commit: { message: SECRET }, actor: { login: SECRET }, display_title: SECRET }),
+    restRun(22, { head_repository: null, head_commit: { message: SECRET } }), restRun(23)] });
+  assert.deepEqual(scan().errors, []); const db = openDb();
+  assert.deepEqual(plain(db.prepare('select run_id, fork from ci_runs order by run_id').all()), [{ run_id: 21, fork: 1 }, { run_id: 22, fork: 1 }, { run_id: 23, fork: 0 }]);
+  assert.equal(db.prepare('select count(*) n from ci_runs where fork is null or fork not in (0, 1)').get().n, 0, 'the column holds 0 or 1 only');
   // A mark of the user on a finding (ACK-15): the table is in the dump, and it holds two times only.
   db.prepare('insert into finding_marks (finding_id, seen_at, shelved_until) select min(id), ?, ? from findings').run(new Date().toISOString(), new Date(Date.now() + 7 * 86400000).toISOString());
   const all = dump(db);

@@ -42,3 +42,27 @@ export function dump(db) {
   const tables = db.prepare("select name from sqlite_master where type = 'table'").all().map((r) => r.name);
   return tables.map((t) => `${t}: ${JSON.stringify(db.prepare(`select * from ${t}`).all())}`).join('\n');
 }
+// A fake `gh` that answers as GitHub does: `api` gets the full REST document of the runs and applies the real jq
+// filter of the scan to it (with the `jq` of the system), `run view` gives the jobs, `pr list` and `issue list` give
+// their lists. Each call goes to gh-calls.log, one argument after each tab. It returns the path of that log.
+export function fakeGhRest(dirs, { runs = [], jobs = [], prs = [] } = {}) {
+  write(path.join(dirs.root, 'gh-rest-runs.json'), JSON.stringify({ total_count: runs.length, workflow_runs: runs }));
+  write(path.join(dirs.root, 'gh-jobs.json'), JSON.stringify({ jobs })); write(path.join(dirs.root, 'gh-prs.json'), JSON.stringify(prs));
+  const log = path.join(dirs.root, 'gh-calls.log'); const bin = path.join(dirs.root, 'fake-gh-rest');
+  fs.writeFileSync(bin, `#!/bin/sh
+for a in "$@"; do printf '%s\\t' "$a"; done >> "${log}"; echo >> "${log}"
+case "$1 $2" in
+  "pr list") exec cat "${dirs.root}/gh-prs.json";;
+  "issue list") echo '[]'; exit 0;;
+  "run view") exec cat "${dirs.root}/gh-jobs.json";;
+esac
+if [ "$1" = api ]; then f=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && f="$a"; prev="$a"; done; exec jq -c "$f" "${dirs.root}/gh-rest-runs.json"; fi
+exit 1
+`, { mode: 0o755 });
+  process.env.CONTROL_GH_BIN = bin;
+  return log;
+}
+// One run as the REST endpoint of the runs gives it, with the fields that a fork controls.
+export const restRun = (id, over = {}) => ({ id, name: 'gates', head_branch: 'feature/x', head_sha: 'a'.repeat(40), status: 'completed', conclusion: 'success', event: 'pull_request',
+  created_at: new Date(Date.now() - 600000).toISOString(), updated_at: new Date(Date.now() - 300000).toISOString(), display_title: 'x', actor: { login: 'someone' },
+  head_commit: { message: 'x' }, repository: { id: 1, full_name: 'Owner/Shop' }, head_repository: { id: 1, full_name: 'Owner/Shop', owner: { login: 'Owner' } }, ...over });
