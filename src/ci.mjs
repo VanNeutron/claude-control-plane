@@ -29,7 +29,8 @@ const secs = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 
 export function scanCi(db, project, now, idleMinutes, idle = { left: Infinity }) {
   const p = db.prepare('select remote, has_ci from projects where path = ?').get(project);
   if (!p || !/github\.com/.test(p.remote || '')) return 'no github';
-  const busy = db.prepare("select count(*) n from ci_runs where project = ? and status != 'completed'").get(project).n + db.prepare("select count(*) n from prs where project = ? and state = 'OPEN' and updated_at > ?").get(project, new Date(Date.parse(now) - 30 * 60000).toISOString()).n // a pull request in work, not one of a bot that waits for days
+  // A fork run, or a row with no fork mark, does not make the project busy (docs/specs/ci-fork-runs.md, FORK-9).
+  const busy = db.prepare("select count(*) n from ci_runs where project = ? and status != 'completed' and fork = 0").get(project).n + db.prepare("select count(*) n from prs where project = ? and state = 'OPEN' and updated_at > ?").get(project, new Date(Date.parse(now) - 30 * 60000).toISOString()).n // a pull request in work, not one of a bot that waits for days
     + db.prepare("select count(*) n from workstreams where project = ? and ended_at is null and stage != 'lost'").get(project).n;
   const last = Date.parse(getMeta(db, `ci:${project}`) || 0);
   if (!busy && Date.parse(now) - last < idleMinutes * 60000) return 'not due';
