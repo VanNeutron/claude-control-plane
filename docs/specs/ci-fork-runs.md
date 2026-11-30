@@ -30,7 +30,7 @@ One column: `ci_runs.fork int` (1 = a fork run, 0 = not). No repository name, no
 - A run of `pull_request_target` or `workflow_run` that a fork starts counts as a fork run, on purpose. It runs a workflow file of the repository, so its name is safe, but the rule stays one simple test. Cost: a hung run of that kind makes no finding.
 
 ## 6. The migration
-`openDb` adds the column with the existing helper: `column('ci_runs', 'fork', 'int')`. The next read of a project writes the flag on its last 40 runs. Older rows keep null and leave the rules until they age out after 60 days. Cost: a workflow can lose its usual time until it has 3 new green runs. The card of a pull request from a fork shows its CI as pending, because the page reads no fork run. An own pull request whose head run is older than the last 40 runs at the migration also shows pending until its next run. The skip at the top of the loop of `src/findings.mjs` also covers `ci-red`: a red run of the default branch that is older than the last 40 runs at the migration makes no `ci-red` finding until its workflow runs again.
+`openDb` adds the column with the existing helper: `column('ci_runs', 'fork', 'int')`. The next read of a project writes the flag on its last 40 runs. Older rows keep null and leave the rules until they age out after 60 days. Cost: a workflow can lose its usual time until it has 3 new green runs. The card of a pull request from a fork shows its CI as pending, because the page reads no fork run. An own pull request whose head run is older than the last 40 runs at the migration also shows pending until its next run. The skip at the top of the loop of `src/findings.mjs` also covers `ci-red`: a red run of the default branch that is older than the last 40 runs at the migration makes no `ci-red` finding until its workflow runs again. An active row with null does not make its project busy (`scanCi` in `src/ci.mjs`), the same as a fork run: the project is read at the latest after `ciIdleMinutes`, and that read writes the flag.
 
 ## 7. Lines for the other docs and tests
 - `docs/specs/phase-2-store-and-scan.md`, section 3, row "`gh` (read only)": add "a flag for a run from a fork (its head repository is not the repository), from the REST run object; not the name of that repository". Section 4, rule 2: no change.
@@ -47,7 +47,8 @@ Each test of absence pre-populates `ci_runs` with runs of the repository that ma
 - **FORK-6** SCAN-2 plants the secret in the head repository, its owner and the commit message of a run; the store holds none of them, and `ci_runs.fork` holds only 0 or 1.
 - **FORK-7** `openDb` on a store with the old `ci_runs` adds `fork` and keeps the rows.
 - **FORK-8** The scan makes no `gh` call other than `api` on `/repos/{owner}/{repo}/actions/runs`, `run view`, `pr list` and `issue list` (a log of the fake `gh`). The `api` call has none of `-X`, `--method`, `-f`, `-F`, `--field`, `--raw-field` and `--input`, so it stays a GET.
-- **FORK-9** All tests pass, and the check `gates` is green.
+- **FORK-9** An active run with `fork = 1` or `fork` null does not make its project busy: the scan reads it each `ciIdleMinutes`, not in each scan. An active run with `fork = 0` still makes it busy. Mutation: remove the filter, or count null, and FORK-9 fails.
+- **FORK-10** All tests pass, and the check `gates` is green.
 
 ## 9. Essentials for the maintainer's yes
 1. The scan reads the runs with `gh api` on the same endpoint as `gh run list`: no new address.
