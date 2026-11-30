@@ -5,6 +5,7 @@ import path from 'node:path';
 import { usualSeconds, DEFAULT_BRANCH_SQL } from './ci.mjs';
 import { REPO, projectsSetting } from './paths.mjs';
 import { heldPr, mergedPr, openPr } from './runner.mjs';
+import { backlogFileOf } from './requests.mjs';
 
 const STAGES = ['queued', 'building', 'committed', 'ci', 'merged'];
 const CATEGORIES = ['instructions', 'friction', 'backlog', 'harness', 'repo', 'cost', 'ci'];
@@ -155,7 +156,13 @@ export function buildState(db, limits, now = new Date().toISOString()) {
       findings: mine.map(finding), shelved: shelvedRows.filter((f) => f.project === p.path).map(finding),
       upNext: [...queue.filter((q) => q.status === 'open' && !live.some((l) => l.item === q.id)).map((q) => ({ id: q.id, title: q.title, source: 'runner queue', detail: all("select detail from backlog_items where project = ? and source = '.runner/queue.md' and id = ?", p.path, q.id)[0]?.detail || '' })),
         ...all("select id, title, detail, source from backlog_items where project = ? and source != '.runner/queue.md' and status = 'open' order by position limit 40", p.path)],
+      // More than the 40 items of "Up next" are open: the page offers no "Down" that would need an item it does not have.
+      upNextMore: all("select count(*) n from backlog_items where project = ? and source != '.runner/queue.md' and status = 'open'", p.path)[0].n > 40,
       backlogFile: backlogFile ? backlogFile.source : null,
+      requestFile: backlogFileOf(db, p.path), // the file whose items take a request; null for the runner queue and GitHub Issues
+      // The backlog requests (docs/specs/backlog-requests.md): the open ones, and the rejected ones of the last 14 days ("not applied").
+      requests: all("select id, kind, item_id, before_id, title, detail, created_at, state from backlog_requests where project = ? and (state = 'open' or (state = 'rejected' and closed_at > ?)) order by created_at, id",
+        p.path, new Date(Date.parse(now) - 14 * 86400000).toISOString()).map((r) => ({ id: r.id, kind: r.kind, itemId: r.item_id, beforeId: r.before_id, title: r.title, detail: r.detail, createdAt: r.created_at, state: r.state })),
       repo: { worktrees: all('select count(*) n from worktrees where project = ? and is_main = 0', p.path)[0].n, merged: all('select count(*) n from branches where project = ? and merged = 1', p.path)[0].n,
         gone: all('select count(*) n from branches where project = ? and upstream_gone = 1', p.path)[0].n, branches: all('select count(*) n from branches where project = ?', p.path)[0].n },
       contextFiles: contextFiles(db, p.path, limits, now),

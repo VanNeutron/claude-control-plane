@@ -70,6 +70,10 @@ export function fillDemo(db, insert, now = Date.now()) {
     const [id, ...words] = t.split(' ');
     insert(db, 'backlog_items', { project: shop, source: 'docs/backlog.md', id, title: words.join(' '), detail: `${words.join(' ')}. Done when: a test proves it.`, status: 'open', position: i });
   });
+  // Backlog requests from the page (docs/specs/backlog-requests.md): a remove and a move that wait for a session, and a new item.
+  insert(db, 'backlog_requests', { project: shop, kind: 'remove', item_id: '47', created_at: at(90), state: 'open' });
+  insert(db, 'backlog_requests', { project: shop, kind: 'move', item_id: '48', before_id: '46', created_at: at(40), state: 'open' });
+  insert(db, 'backlog_requests', { project: shop, kind: 'add', title: 'Coupons for returning customers', detail: 'A code at the checkout. Done when: a test proves the price.', created_at: at(20), state: 'open' });
   // The CI run of the workstream in CI: 3 minutes, the usual time is about 5.
   insert(db, 'ci_runs', { fork: 0, project: shop, run_id: 9042, branch: 'feature/42-export', workflow: 'gates', status: 'in_progress', conclusion: null, event: 'pull_request',
     sha: 'c42c42c42c42', created_at: at(3), updated_at: at(0), duration_s: 185, current_job: 'tests', failed_job: null });

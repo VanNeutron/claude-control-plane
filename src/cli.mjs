@@ -6,6 +6,14 @@ import { GIT_SAFE } from './git.mjs';
 import { isDefaultBranchRun } from './ci.mjs';
 
 const [cmd, flag] = process.argv.slice(2);
+// The project of the folder of the moment: only a project that the scan knows. The main folder of the repository comes
+// from git, so each worktree of a project works, whatever the name of its folder.
+function projectHere(db) {
+  const git = (...a) => { try { return execFileSync('git', [...GIT_SAFE, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+  const common = git('rev-parse', '--path-format=absolute', '--git-common-dir'); const top = git('rev-parse', '--show-toplevel');
+  const known = (dir) => dir && db.prepare('select path from projects where path = ?').get(dir)?.path;
+  return known(common && path.dirname(common)) || known(top) || (top && db.prepare('select project from worktrees where path = ?').get(top)?.project);
+}
 if (cmd === 'scan') {
   const r = scan();
   // --quiet (the background job): a line only for an error, so the log stays small.
@@ -39,11 +47,7 @@ if (cmd === 'scan') {
   const ids = (prAt >= 0 ? [...args.slice(0, prAt), ...args.slice(prAt + 2)] : args);
   const db = openDb();
   // The store keeps the project of the claim, and only a project that the scan knows: not the folder of the moment.
-  // The main folder of the repository comes from git, so each worktree of a project works, whatever the name of its folder.
-  const git = (...a) => { try { return execFileSync('git', [...GIT_SAFE, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
-  const common = git('rev-parse', '--path-format=absolute', '--git-common-dir'); const top = git('rev-parse', '--show-toplevel');
-  const known = (dir) => dir && db.prepare('select path from projects where path = ?').get(dir)?.path;
-  const project = known(common && path.dirname(common)) || known(top) || (top && db.prepare('select project from worktrees where path = ?').get(top)?.project);
+  const project = projectHere(db);
   const fail = (text) => { console.log(text); process.exitCode = 1; };
   if (!ids.length || (prAt >= 0 && !(Number.isInteger(pr) && pr > 0))) fail('Use: bin/control claim F-12 [F-13 ...] [--pr 582]');
   else if (!project) fail('Run this command in the folder of a project that the control plane monitors, or in a worktree of it.');
@@ -57,6 +61,19 @@ if (cmd === 'scan') {
       console.log(`Claimed F-${id}: ${f.title}${pr ? ` (pull request ${pr})` : ''}. The dashboard shows it as in work. ${pr ? '' : `When you open a pull request, run: bin/control claim F-${id} --pr <number>.`}`);
     }
   }
+  db.close();
+} else if (cmd === 'requests') {
+  // The backlog requests from the page (docs/specs/backlog-requests.md, section 4): bin/control requests [project],
+  // bin/control requests done <id>..., bin/control requests reject <id>... A session writes them into the backlog file.
+  const { NOTE, openRequests, closeRequests } = await import('./requests.mjs');
+  const db = openDb(); const close = flag === 'done' ? 'done' : flag === 'reject' ? 'rejected' : null;
+  const project = !close && flag ? db.prepare('select path from projects where name = ?').get(flag)?.path : projectHere(db);
+  if (!project) { console.log(!close && flag ? `No project ${flag}. Use the name that the dashboard shows.` : 'Run this command in the folder of a project that the control plane monitors, or in a worktree of it, or name the project.'); process.exitCode = 1; }
+  else if (close) {
+    const ids = process.argv.slice(4);
+    if (!ids.length) { console.log(`Use: bin/control requests ${flag} <id> [<id> ...]`); process.exitCode = 1; }
+    for (const [ok, text] of closeRequests(db, project, ids, close, new Date().toISOString())) { console.log(text); if (!ok) process.exitCode = 1; }
+  } else console.log(`${NOTE}\n\n${JSON.stringify(openRequests(db, project), null, 2)}`);
   db.close();
 } else if (cmd === 'brief') {
   // bin/control brief [hours]: what happened and what waits for the user. Text on stdout; nothing is sent.
@@ -73,4 +90,4 @@ if (cmd === 'scan') {
   process.exitCode = await (await import('./demo.mjs')).demoCommand(flag);
 } else if (cmd === 'serve') {
   (await import('./server.mjs')).serve();
-} else console.log('Use: bin/control scan | status | brief [hours] | limits name=percent ... [--resets <time>] | serve | demo [port] | claim F-<id> [F-<id> ...] [--pr <number>] | audit [project]');
+} else console.log('Use: bin/control scan | status | brief [hours] | limits name=percent ... [--resets <time>] | serve | demo [port] | claim F-<id> [F-<id> ...] [--pr <number>] | requests [project] | requests done|reject <id> ... | audit [project]');

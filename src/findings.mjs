@@ -3,6 +3,12 @@
 import path from 'node:path';
 import { usualSeconds, isDefaultBranchRun } from './ci.mjs';
 import { heldPr, mergedPr } from './runner.mjs';
+import { NOTE } from './requests.mjs';
+import { REPO } from './paths.mjs';
+import os from 'node:os';
+
+// The folder of the control plane, with "~" for the home folder (the fix of a finding names its command).
+const CONTROL = REPO.startsWith(os.homedir() + path.sep) ? `~${REPO.slice(os.homedir().length)}` : REPO;
 
 const RED = ['failure', 'timed_out', 'startup_failure'];
 const minutes = (s) => (s < 600 ? Math.round(s / 6) / 10 : Math.round(s / 60)); // one decimal below 10 minutes
@@ -88,6 +94,10 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
     // Backlog
     const b = backlogs.get(P);
     if (b?.unreadable) add(P, 'backlog', 'cleanup', 'backlog-format', `The backlog has a format that the control plane cannot read`, b.unreadable, `In ${name}: give each item an id, as in "- **B1. Title.** text".`);
+    // Backlog requests from the page that no session wrote into the file (docs/specs/backlog-requests.md, section 4). No text of a request.
+    const waiting = all("select created_at from backlog_requests where project = ? and state = 'open' and created_at < ? order by created_at", P, new Date(Date.parse(now) - limits.backlogRequestHours * 3600000).toISOString());
+    if (waiting.length) add(P, 'backlog', 'cleanup', 'backlog-requests', `${waiting.length} backlog request${waiting.length === 1 ? ' waits' : 's wait'} for a session`, `The oldest is from ${waiting[0].created_at}. The page keeps each request in the store; only a session changes the backlog file.`,
+      `In the folder of ${name}: run "${CONTROL}/bin/control requests". Write each request into the backlog file in the format of the file, and open the pull request of the project. Then run "${CONTROL}/bin/control requests done <id>" for each request that you wrote, or "reject <id>" for one that does not fit (the item is gone, or the text does not fit). ${NOTE}`);
   }
   // The control plane itself: a scan with an error, or a scan that is near its limit of 30 seconds.
   if (scanInfo.errors.length) add('global', 'harness', 'cleanup', 'scan-errors', `The scan of the control plane had ${scanInfo.errors.length} error(s)`, scanInfo.errors.slice(0, 6).join('\n'), 'In the folder of the control plane: run "bin/control scan" and read the errors. A source with an error keeps its old data.');

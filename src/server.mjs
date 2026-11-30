@@ -1,5 +1,6 @@
 // The dashboard server. It listens on this Mac only (127.0.0.1). It reads the store and gives the page and one JSON
-// document, and it changes only the marks of a finding (docs/specs/finding-ack-shelve.md).
+// document. It writes only into the store: the marks of a finding (docs/specs/finding-ack-shelve.md) and the backlog
+// requests (docs/specs/backlog-requests.md).
 import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -11,6 +12,7 @@ import { REPO, thresholds } from './paths.mjs';
 export const planLimitsOn = () => { try { return thresholds().planLimits === true; } catch (e) { console.log(`${new Date().toISOString()} ${e.message}`); return false; } };
 import { buildState } from './view.mjs';
 import { startUsage } from './usage.mjs';
+import { BODY_LIMIT, checkBody, saveRequest, cancelRequest, readBody } from './requests.mjs';
 
 export const PORT = 4319;
 const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'] };
@@ -35,6 +37,8 @@ export function handler(port, dbFile) {
     const url = req.url.split('?')[0];
     const m = /^\/api\/findings\/([^/]*)\/([^/]*)$/.exec(url);
     if (m) return markFinding(req, send, port, dbFile, m[1], m[2]);
+    const c = /^\/api\/backlog\/requests(?:\/([^/]*)\/cancel)?$/.exec(url);
+    if (c) return backlogRequest(req, res, send, port, dbFile, c[1]);
     if (req.method !== 'GET') return send(405, 'text/plain', 'Only GET.');
     if (url === '/api/state') {
       let db;
@@ -59,13 +63,15 @@ const ACTIONS = {
   unshelve: (db, id) => db.prepare('delete from finding_marks where finding_id = ?').run(id),
 };
 export const SHELVE_DAYS = 7;
+// A page of another site can send a POST, but its browser sends the Origin of that site: the server refuses it.
+// No CORS header: a page of another site cannot read the answer either.
+const foreign = (req, port) => ![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(req.headers.origin)
+  || (req.headers['sec-fetch-site'] !== undefined && req.headers['sec-fetch-site'] !== 'same-origin');
+const hasBody = (req) => Number(req.headers['content-length'] || 0) !== 0 || req.headers['transfer-encoding'] !== undefined;
 function markFinding(req, send, port, dbFile, id, action) {
   if (req.method !== 'POST') return send(405, 'text/plain', 'Only POST.');
-  // A page of another site can send a POST, but its browser sends the Origin of that site: the server refuses it.
-  // No CORS header: a page of another site cannot read the answer either.
-  if (![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(req.headers.origin)) return send(403, 'text/plain', 'This origin is not served.');
-  if (req.headers['sec-fetch-site'] !== undefined && req.headers['sec-fetch-site'] !== 'same-origin') return send(403, 'text/plain', 'This origin is not served.');
-  if (Number(req.headers['content-length'] || 0) !== 0 || req.headers['transfer-encoding'] !== undefined) return send(413, 'text/plain', 'No body.');
+  if (foreign(req, port)) return send(403, 'text/plain', 'This origin is not served.');
+  if (hasBody(req)) return send(413, 'text/plain', 'No body.');
   if (!Object.hasOwn(ACTIONS, action) || !/^\d{1,9}$/.test(id)) return send(404, 'text/plain', 'Not found.');
   let db;
   try {
@@ -78,6 +84,40 @@ function markFinding(req, send, port, dbFile, id, action) {
     return send(204, 'text/plain', '');
   } catch (e) {
     // The scan holds the store for longer than the busy time of 5 seconds: nothing is written.
+    return /locked|busy/i.test(e.message) ? send(503, 'text/plain', 'The store is busy. Try again.') : send(500, 'text/plain', 'The store cannot be written.');
+  } finally { if (db) { if (db.isTransaction) db.exec('rollback'); db.close(); } }
+}
+
+// The second write: POST /api/backlog/requests (a JSON body) and POST /api/backlog/requests/<id>/cancel (no body).
+// Each guard answers before the store opens; the write is one transaction (docs/specs/backlog-requests.md, section 3).
+async function backlogRequest(req, res, send, port, dbFile, cancelId) {
+  if (req.method !== 'POST') return send(405, 'text/plain', 'Only POST.');
+  if (foreign(req, port)) return send(403, 'text/plain', 'This origin is not served.');
+  // A body that is too long: the server does not read the rest, and closes the connection after the answer.
+  const tooLong = () => { res.setHeader('Connection', 'close'); return send(413, 'text/plain', cancelId === undefined ? 'The text is too long.' : 'No body.'); };
+  let body = null;
+  if (cancelId !== undefined) {
+    if (hasBody(req)) return tooLong();
+    if (!/^\d{1,9}$/.test(cancelId)) return send(404, 'text/plain', 'Not found.');
+  } else {
+    // A form of another site cannot send this type without a preflight, and the server answers no preflight.
+    if (!/^application\/json\s*(;\s*charset=utf-8\s*)?$/i.test(req.headers['content-type'] || '')) return send(415, 'text/plain', 'Only application/json.');
+    if (Number(req.headers['content-length'] || 0) > BODY_LIMIT) return tooLong();
+    const text = await readBody(req);
+    if (text === null) return tooLong();
+    body = checkBody(text);
+    if (!body) return send(400, 'text/plain', 'The request is not valid.');
+  }
+  let db;
+  try {
+    db = openDb(dbFile);
+    // The check of the limit, the replacement and the insert take the write lock first.
+    db.exec('begin immediate');
+    const now = new Date().toISOString();
+    const code = body ? saveRequest(db, body, now) : cancelRequest(db, Number(cancelId), now);
+    db.exec(code === 204 ? 'commit' : 'rollback');
+    return send(code, 'text/plain', { 204: '', 404: 'Not found.', 409: 'The request cannot be kept: too many open requests, or the text of the item is too long for an edit.' }[code]);
+  } catch (e) {
     return /locked|busy/i.test(e.message) ? send(503, 'text/plain', 'The store is busy. Try again.') : send(500, 'text/plain', 'The store cannot be written.');
   } finally { if (db) { if (db.isTransaction) db.exec('rollback'); db.close(); } }
 }

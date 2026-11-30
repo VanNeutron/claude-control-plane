@@ -112,6 +112,8 @@ test('SCAN-2 (A3) no text of a session reaches the store: not a prompt, an answe
   fakeGhRest(dirs, { runs: [restRun(21, { head_repository: { id: 2, full_name: `${SECRET}/fork`, owner: { login: SECRET } }, head_commit: { message: SECRET }, actor: { login: SECRET }, display_title: SECRET }),
     restRun(22, { head_repository: null, head_commit: { message: SECRET } }), restRun(23)] });
   assert.deepEqual(scan().errors, []); const db = openDb();
+  // BREQ-15: the table of the backlog requests has only the columns of the spec, and the check of the dump below covers it.
+  assert.deepEqual(db.prepare('pragma table_info(backlog_requests)').all().map((c) => c.name), ['id', 'project', 'kind', 'item_id', 'before_id', 'title', 'detail', 'created_at', 'state', 'closed_at']);
   assert.deepEqual(plain(db.prepare('select run_id, fork from ci_runs order by run_id').all()), [{ run_id: 21, fork: 1 }, { run_id: 22, fork: 1 }, { run_id: 23, fork: 0 }]);
   assert.equal(db.prepare('select count(*) n from ci_runs where fork is null or fork not in (0, 1)').get().n, 0, 'the column holds 0 or 1 only');
   // A mark of the user on a finding (ACK-15): the table is in the dump, and it holds two times only.

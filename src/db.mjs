@@ -37,6 +37,9 @@ create table if not exists subagents (id text primary key, session_id text, type
 create table if not exists limits (name text primary key, used_pct real, resets_at text, seen_at text);
 create table if not exists claims (finding_id int primary key, root text, pr int, at text, session_id text);
 create table if not exists finding_marks (finding_id int primary key, seen_at text, shelved_until text);
+create table if not exists backlog_requests (id integer primary key, project text, kind text, item_id text, before_id text, title text, detail text,
+  created_at text, state text, closed_at text);
+create unique index if not exists backlog_requests_open on backlog_requests (project, item_id, kind) where state = 'open';
 create table if not exists audit_runs (project text, at text, seconds real, input_tokens int, output_tokens int, cache_read_tokens int,
   cache_creation_tokens int, result text, timed_out int, signature text, kept int, dropped int, primary key (project, at));
 create table if not exists findings (id integer primary key, key text unique, project text, category text, severity text, title text, evidence text,

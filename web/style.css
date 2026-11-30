@@ -160,3 +160,11 @@ table.grid td.p button { display: inline-flex; align-items: center; gap: 8px; co
 #machine .k::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 2px; background: var(--dim); } #machine .k.run::before { background: var(--meta); }
 #machine .sess { display: flex; align-items: center; gap: 6px; } #machine .sess .nm { flex: 0 0 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--body); }
 #machine .sess svg.bar { flex: 1; min-width: 0; } #machine .sess .gb { flex: none; width: 26px; text-align: right; color: var(--text); }
+/* Backlog requests (docs/specs/backlog-requests.md): the buttons of an item, the label of a request, the form. */
+.copy:disabled { color: var(--dim); border-color: var(--line); cursor: default; }
+.un summary { flex-wrap: wrap; } .un summary .tag { flex: none; }
+.addform { margin: 8px 8px 0; }
+form.req { display: flex; flex-direction: column; gap: 8px; white-space: normal; }
+form.req label { display: flex; flex-direction: column; gap: 4px; font: 11px/16px var(--mono); color: var(--meta); }
+form.req input, form.req textarea { padding: 4px 8px; border: 1px solid var(--edge2); border-radius: 6px; background: var(--bg); color: var(--text); font: 13px/18px var(--sans); resize: vertical; }
+form.req input:focus-visible, form.req textarea:focus-visible { outline: 2px solid var(--run); outline-offset: 1px; }

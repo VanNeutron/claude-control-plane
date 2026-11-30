@@ -9,6 +9,7 @@ import { ingestEvents, dropTaken, scanTranscripts, scanSubagents, linkClaims } f
 import { scanRunner } from './runner.mjs';
 import { scanCi } from './ci.mjs';
 import { scanBacklog } from './backlog.mjs';
+import { checkRequests } from './requests.mjs';
 import { scanContext } from './context.mjs';
 import { scanLimits } from './limits.mjs';
 import { makeFindings, saveFindings, openAuditFindings } from './findings.mjs';
@@ -59,7 +60,8 @@ export function scan({ db: given, ci = true, limits: override = {} } = {}) {
     }
     for (const p of projects) {
       const pid = step(`runner ${path.basename(p)}`, () => scanRunner(db, p, alive)); if (pid) runnerPids.push(pid);
-      backlogs.set(p, step(`backlog ${path.basename(p)}`, () => scanBacklog(db, p)));
+      // The self check of the backlog requests reads the items of this scan (docs/specs/backlog-requests.md, section 4).
+      backlogs.set(p, step(`backlog ${path.basename(p)}`, () => { const b = scanBacklog(db, p); checkRequests(db, p, now); return b; }));
       step(`context ${path.basename(p)}`, () => scanContext(db, p, now));
     }
     step('context global', () => scanContext(db, 'global', now));
