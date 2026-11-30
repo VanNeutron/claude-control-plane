@@ -165,16 +165,19 @@ test('BRIEF-1 the brief names what needs the user first, then what the runners d
   for (const [run, item, stage, result] of [['run-3', '41-ci', 'ci', 'ci'], ['run-4', '42-held', 'held', 'held'], ['run-5', '43-fail', 'building', 'time limit'],
     ['run-6', '44-wait', 'waiting', 'waiting'], ['run-7', '45-ci-merged', 'ci', 'ci'], ['run-8', '46-wait-merged', 'waiting', 'waiting'],
     // The rule of the dashboard (heldPr): a waiting session whose open pull request is a draft or "not for merge" is held.
-    ['run-9', '47-wait-draft', 'waiting', 'waiting'], ['run-10', '48-wait-nfm', 'waiting', 'waiting'], ['run-11', '49-held-merged', 'held', 'held']])
+    ['run-9', '47-wait-draft', 'waiting', 'waiting'], ['run-10', '48-wait-nfm', 'waiting', 'waiting'], ['run-11', '49-held-merged', 'held', 'held'],
+    // A waiting session with a closed pull request, and one with no branch in its record, wait for nothing: they show in no list.
+    ['run-12', '50-wait-closed', 'waiting', 'waiting'], ['run-13', '51-wait-no-branch', 'waiting', 'waiting']])
     ended.run(path.join(dirs.projects, 'Shop'), run, item, `Title of ${item}`, stage, result, new Date(Date.now() - 7200000).toISOString(), new Date(Date.now() - 1800000).toISOString());
-  db.prepare("update workstreams set branch = 'fix/' || item where name in ('run-3', 'run-6', 'run-7', 'run-8', 'run-9', 'run-10', 'run-11')").run();
+  db.prepare("update workstreams set branch = 'fix/' || item where name in ('run-3', 'run-6', 'run-7', 'run-8', 'run-9', 'run-10', 'run-11', 'run-12')").run();
   const pr = db.prepare("insert into prs (project, number, branch, state, draft, title, created_at, merged_at) values (?, ?, ?, ?, ?, ?, ?, ?)");
   for (const [n, item, state, draft, title] of [[71, '41-ci', 'OPEN'], [72, '44-wait', 'OPEN'], [73, '45-ci-merged', 'MERGED'], [74, '46-wait-merged', 'MERGED'],
-    [75, '47-wait-draft', 'OPEN', 1], [76, '48-wait-nfm', 'OPEN', 0, 'Not for merge: PR of 48-wait-nfm'], [77, '49-held-merged', 'MERGED']])
+    [75, '47-wait-draft', 'OPEN', 1], [76, '48-wait-nfm', 'OPEN', 0, 'Not for merge: PR of 48-wait-nfm'], [77, '49-held-merged', 'MERGED'], [78, '50-wait-closed', 'CLOSED']])
     pr.run(path.join(dirs.projects, 'Shop'), n, `fix/${item}`, state, draft || 0, title || `PR of ${item}`, new Date(Date.now() - 7200000).toISOString(), state === 'MERGED' ? new Date(Date.now() - 900000).toISOString() : null);
   const text = buildBrief(db); db.close();
   const lines = text.split('\n');
   const below = (title) => { const i = lines.findIndex((l) => l.startsWith(`${title} (`)); assert.ok(i >= 0, `${title}: ${text}`); const end = lines.indexOf('', i); return lines.slice(i + 1, end < 0 ? undefined : end); };
+  for (const item of ['50-wait-closed', '51-wait-no-branch']) assert.ok(!text.includes(item), `${item} waits for nothing: ${text}`);
   assert.deepEqual(below('Waiting for CI'), ['- Shop: 41-ci — Title of 41-ci']);
   assert.deepEqual(below('Waiting for a merge'), ['- Shop: 44-wait — Title of 44-wait']);
   assert.deepEqual(below('Held, not for merge'), ['- Shop: 42-held — Title of 42-held', '- Shop: 47-wait-draft — Title of 47-wait-draft', '- Shop: 48-wait-nfm — Title of 48-wait-nfm']);

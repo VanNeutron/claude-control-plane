@@ -1,7 +1,7 @@
 // The brief: what the runners and the sessions did in the last hours, and what waits for the user, ranked.
 // A view of the store: it reads, it writes nothing, it makes no model call. Lines of plain text.
 import path from 'node:path';
-import { heldPr, mergedPr } from './runner.mjs';
+import { heldPr, mergedPr, openPr } from './runner.mjs';
 
 const hoursAgo = (iso, now) => Math.max(0, Math.round((Date.parse(now) - Date.parse(iso)) / 3600000));
 const age = (iso, now) => { const h = hoursAgo(iso, now); return h < 1 ? 'less than 1 h' : h < 48 ? `${h} h` : `${Math.round(h / 24)} d`; };
@@ -24,8 +24,11 @@ export function buildBrief(db, { hours = 12, now = new Date().toISOString() } = 
   // A session that ends at the mark [ci], [waiting] or [held] is not a failure (docs/specs/phase-1-runner.md, section 1).
   // A session whose pull request is merged waits for nothing: it shows once, below "Pull requests merged".
   // A waiting session is held by the rule of the dashboard (heldPr): its open pull request is a draft or "not for merge".
+  // A waiting session with no open pull request in the store (closed and not merged, or a record with no branch) waits
+  // for nothing: it shows in no list.
   const waits = (result) => ended.filter((w) => w.result === result && !mergedPr(db, w.project, w.item));
-  const atCi = waits('ci'); const waiting = waits('waiting'); const atMerge = waiting.filter((w) => !heldPr(db, w.project, w.item));
+  const atCi = waits('ci'); const waiting = waits('waiting').filter((w) => openPr(db, w.project, w.item));
+  const atMerge = waiting.filter((w) => !heldPr(db, w.project, w.item));
   const marked = waits('held'); const held = ended.filter((w) => marked.includes(w) || (waiting.includes(w) && !atMerge.includes(w)));
   const merged = ended.filter((w) => ['ci', 'waiting', 'held'].includes(w.result) && ![atCi, atMerge, held].some((list) => list.includes(w)));
   section('Waiting for CI', atCi.map(line));
