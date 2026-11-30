@@ -162,7 +162,7 @@ table.grid td.p button { display: inline-flex; align-items: center; gap: 8px; co
 #machine .sess svg.bar { flex: 1; min-width: 0; } #machine .sess .gb { flex: none; width: 26px; text-align: right; color: var(--text); }
 /* Backlog requests (docs/specs/backlog-requests.md): the buttons of an item, the label of a request, the form. */
 .copy:disabled { color: var(--dim); border-color: var(--line); cursor: default; }
-details summary .tag { flex: none; }
+.un summary { flex-wrap: wrap; } .un summary .tag { flex: none; }
 .addform { margin: 8px 8px 0; }
 form.req { display: flex; flex-direction: column; gap: 8px; white-space: normal; }
 form.req label { display: flex; flex-direction: column; gap: 4px; font: 11px/16px var(--mono); color: var(--meta); }

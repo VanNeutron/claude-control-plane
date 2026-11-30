@@ -243,7 +243,7 @@ function upNext(p) {
     const key = `${p.name}|${it.source}|${it.id}`; const mine = items.includes(it) ? p.requests.filter((r) => r.itemId === it.id) : [];
     const at = order.indexOf(it.id); const long = it.title.length >= 160 || (it.detail || '').length >= 4000;
     const editing = draft && draft.key === `edit|${key}`;
-    return h('details', { open: open.has(key) || editing, ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } },
+    return h('details', { class: 'un', open: open.has(key) || editing, ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } },
       h('summary', {}, h('span', { class: 'id' }, it.id), h('span', {}, it.title), mine.map((r) => h('span', { class: 'tag' }, requestLabel(r)))),
       editing ? h('div', { class: 'dt' }, requestForm(p, `edit|${key}`, 'edit', it.id, it.title, it.detail || ''))
         : h('div', { class: 'dt' }, it.detail || 'No more detail in the file.'), h('div', { class: 'dt meta' }, it.source),
@@ -254,7 +254,7 @@ function upNext(p) {
         reqButton('Remove', () => sendRequest({ project: p.path, kind: 'remove', itemId: it.id })),
         mine.filter((r) => r.state === 'open').map((r) => reqButton(`Cancel: ${requestLabel(r)}`, () => sendRequest(null, r.id)))) : null);
   });
-  const adds = p.requests.filter((r) => r.kind === 'add').map((r) => h('details', {}, h('summary', {}, h('span', { class: 'id' }, 'new'), h('span', {}, r.title), h('span', { class: 'tag' }, r.state === 'open' ? 'add requested' : 'not applied')),
+  const adds = p.requests.filter((r) => r.kind === 'add').map((r) => h('details', { class: 'un' }, h('summary', {}, h('span', { class: 'id' }, 'new'), h('span', {}, r.title), h('span', { class: 'tag' }, r.state === 'open' ? 'add requested' : 'not applied')),
     h('div', { class: 'dt' }, r.detail || 'No more text.'), r.state === 'open' ? h('div', { class: 'dt marks' }, reqButton('Cancel: add requested', () => sendRequest(null, r.id))) : null));
   const addKey = `add|${p.name}`;
   const form = !p.requestFile ? null : draft && draft.key === addKey ? h('div', { class: 'addform' }, requestForm(p, addKey, 'add', null, '', ''))
