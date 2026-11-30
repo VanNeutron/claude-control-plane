@@ -211,7 +211,9 @@ test('PAGE-1 (BREQ-10, BREQ-11) each button and the form of a backlog request se
   const button = (id, label) => [...item(id).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label);
   const click = async (b) => { page.posts.length = 0; for (const fn of b.listeners.click) await fn({ type: 'click', target: b }); return page.posts; };
   // The labels: a move, an edit, a new item and a request that a session did not apply. The markup is text (BREQ-11).
-  for (const [id, label] of [['B4', 'moved, not in the file yet'], ['B2', 'edit requested'], ['new', 'add requested'], ['B1', 'not applied']]) assert.ok(item(id).children[0].textContent.includes(label), label);
+  for (const [id, label] of [['B4', 'moved, not in the file yet'], ['B3', 'moved, not in the file yet'], ['B2', 'edit requested'], ['new', 'add requested'], ['B1', 'not applied']]) assert.ok(item(id).children[0].textContent.includes(label), label);
+  for (const id of ['B1', 'B2']) assert.ok(!item(id).children[0].textContent.includes('moved'), `${id} is at its place in the file`);
+  assert.equal(button('B4', 'Cancel: moved, not in the file yet'), undefined, 'a move has no Cancel on its row');
   assert.ok(page.byId.main.textContent.includes(evil)); assert.ok(![...page.byId.main.descendants()].some((e) => e.tagName === 'IMG'), 'no element from the text of a request');
   // An item of the runner queue or of GitHub Issues has no button.
   assert.equal(button('#7', 'Remove'), undefined);
@@ -264,8 +266,8 @@ test('PAGE-1 (B17) Up and Down always send or are off with a reason; each form k
     if (b.getAttribute('aria-disabled') === 'true') { assert.ok(why(b), `${id} ${label} is off with a reason`); assert.equal(b.getAttribute('disabled'), null, 'a keyboard reaches it'); assert.deepEqual(await click(b), [], 'an off button sends nothing'); continue; }
     assert.ok((await click(b)).length >= 1, `${id} ${label} sends`);
   }
-  assert.equal(why(button('B1', 'Up')), 'Already first.');
-  assert.equal(why(button('B4', 'Down')), 'Already last.');
+  assert.equal(why(button('B1', 'Up')), 'First item of the backlog file.');
+  assert.equal(why(button('B4', 'Down')), 'Last item of the backlog file.');
   assert.deepEqual(await click(button('B2', 'Up')), ['POST /api/backlog/requests/9/cancel']);
   assert.deepEqual(await click(button('B3', 'Down')), ['POST /api/backlog/requests/9/cancel']);
   // (3) After a request button, the focus is on the same button of the same item in the new draw.
@@ -276,7 +278,8 @@ test('PAGE-1 (B17) Up and Down always send or are off with a reason; each form k
   await click(button('B2', 'Remove'));
   assert.equal(page.document.activeElement, button('B2', 'Remove'));
   // The button is gone after the draw: the focus goes to the row of the item.
-  const cancel = button('B3', 'Cancel: moved, not in the file yet'); assert.ok(cancel);
+  shop.requests = [...shop.requests, { id: 31, kind: 'edit', itemId: 'B3', title: 'x', detail: 'y', state: 'open' }]; await page.run('load()');
+  const cancel = button('B3', 'Cancel: edit requested'); assert.ok(cancel);
   shop.requests = [];
   await click(cancel);
   assert.equal(page.document.activeElement, item('B3').children[0]);
@@ -329,6 +332,12 @@ function applyMoves(file, moves) {
 const random = (seed) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 // The ids of the backlog rows as the page draws them, top to bottom, and a click on "Up" or "Down" of one row.
 const shownIds = (page) => [...page.byId.main.descendants()].filter((e) => e.tagName === 'DETAILS' && /^B\d+$/.test(e.children[0]?.children[0]?.textContent || '')).map((e) => e.children[0].children[0].textContent);
+const movedIds = (page) => [...page.byId.main.descendants()].filter((e) => e.tagName === 'SUMMARY' && /^B\d+$/.test(e.children[0]?.textContent || '') && e.textContent.includes('moved, not in the file yet')).map((e) => e.children[0].textContent);
+const resetButton = (page) => [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Reset order');
+async function clickReset(page) {
+  const b = resetButton(page); page.posts.length = 0; for (const fn of b.listeners.click) await fn({ type: 'click', target: b });
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+}
 async function clickMove(page, id, label) {
   const row = [...page.byId.main.descendants()].find((e) => e.tagName === 'DETAILS' && e.children[0]?.children[0]?.textContent === id);
   const b = [...row.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label);
@@ -368,7 +377,9 @@ test('PAGE-1 (B17) a click on Up or Down moves only its row, by one place; the p
       if (off) assert.deepEqual(page.posts, [], where);
       // The rows show the order that the session makes from the open requests; each moved row has its label.
       assert.deepEqual(after, applyMoves(file, shop.requests), where);
-      for (const r of shop.requests) assert.ok(shownIds(page) && [...page.byId.main.descendants()].some((e) => e.tagName === 'SUMMARY' && e.children[0]?.textContent === r.itemId && e.textContent.includes('moved, not in the file yet')), where);
+      // A row has the label "moved" exactly when its place on the page is not its place in the file.
+      assert.deepEqual(movedIds(page), after.filter((id, i) => file[i] !== id), where);
+      assert.equal(!!resetButton(page), after.join() !== file.join(), where);
       // With more items in the file than on the page, no request puts an item at the end of the file.
       if (more) assert.ok(shop.requests.every((r) => r.beforeId), where);
     }
@@ -395,4 +406,32 @@ test('PAGE-1 (B17) the order on the page is the order that bin/control requests 
     assert.deepEqual(shownIds(page), applyMoves(file, openRequests(db, p).filter((r) => r.kind === 'move')), `click ${k}`);
   }
   assert.ok(openRequests(db, p).length > 0, 'the clicks left open move requests');
+  // "Reset order" cancels each open move request in the store: the file order, no label and no "Reset order".
+  if (!resetButton(page)) await clickMove(page, 'B6', 'Up');
+  await clickReset(page);
+  assert.deepEqual(openRequests(db, p).filter((r) => r.kind === 'move'), []);
+  assert.deepEqual(shownIds(page), file); assert.deepEqual(movedIds(page), []); assert.equal(resetButton(page), undefined);
+});
+
+test('PAGE-1 (B17) the label "moved" is on each row away from its place in the file and on no other row; "Reset order" cancels each move', async () => {
+  const state = { ...fixture(), version: 'v1' };
+  const shop = state.projects.find((x) => x.name === 'Shop'); const file = ['B1', 'B2', 'B3', 'B4', 'B5'];
+  shop.requestFile = 'docs/backlog.md'; shop.upNextMore = false;
+  shop.upNext = file.map((id) => ({ id, title: `Item ${id}`, detail: 'Text.', source: 'docs/backlog.md' }));
+  // A request that changes nothing (B2 before B3) moves no row: no label and no "Reset order".
+  shop.requests = [{ id: 1, kind: 'move', itemId: 'B2', beforeId: 'B3', state: 'open' }, { id: 2, kind: 'edit', itemId: 'B2', title: 'x', detail: 'y', state: 'open' }];
+  const onPost = (url) => { const c = /\/requests\/(\d+)\/cancel$/.exec(url); const i = shop.requests.findIndex((r) => r.id === Number(c?.[1])); if (i < 0) return 404; shop.requests.splice(i, 1); return 204; };
+  const page = await openPage(state, onPost); page.run("select('Shop')");
+  assert.deepEqual(shownIds(page), file); assert.deepEqual(movedIds(page), []); assert.equal(resetButton(page), undefined);
+  // B5 two places up: B1 B2 B5 B3 B4. B5, B3 and B4 are away from their places; B1 and B2 are not.
+  shop.requests.push({ id: 3, kind: 'move', itemId: 'B5', beforeId: 'B3', state: 'open' }, { id: 4, kind: 'remove', itemId: 'B4', state: 'open' }); await page.run('load()');
+  assert.deepEqual(shownIds(page), ['B1', 'B2', 'B5', 'B3', 'B4']); assert.deepEqual(movedIds(page), ['B5', 'B3', 'B4']);
+  // "Reset order" cancels each open move request, also the one that changes nothing, and no other request.
+  await clickReset(page);
+  assert.deepEqual(page.posts, ['POST /api/backlog/requests/1/cancel', 'POST /api/backlog/requests/3/cancel']);
+  assert.deepEqual(shop.requests.map((r) => r.id), [2, 4]);
+  assert.deepEqual(shownIds(page), file); assert.deepEqual(movedIds(page), []); assert.equal(resetButton(page), undefined);
+  // The button is gone after the draw: the focus goes to "Add an item".
+  assert.equal(page.document.activeElement, [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Add an item'));
+  assert.doesNotMatch(page.byId.totals.textContent, /fault/);
 });

@@ -274,8 +274,8 @@ function movesFor(file, want, plain, last) {
 function moveOutcome(p, items, id, step) {
   const moves = p.requests.filter((r) => r.state === 'open' && r.kind === 'move');
   const file = items.map((it) => it.id); const order = requestedOrder(file, moves); const at = order.indexOf(id);
-  if (step < 0 && at <= 0) return { why: 'Already first.' };
-  if (step > 0 && at >= order.length - 1) return { why: p.upNextMore ? 'The next items of the file are not on this page.' : 'Already last.' };
+  if (step < 0 && at <= 0) return { why: 'First item of the backlog file.' };
+  if (step > 0 && at >= order.length - 1) return { why: p.upNextMore ? 'The next items of the file are not on this page.' : 'Last item of the backlog file.' };
   const want = [...order]; const to = at + step; [want[at], want[to]] = [want[to], want[at]];
   const plain = new Set(file.filter((x) => !moves.some((r) => r.itemId === x)));
   const wanted = movesFor(file, want, plain, p.upNextMore);
@@ -293,23 +293,23 @@ function moveButton(p, items, id, step, back) {
   const label = step < 0 ? 'Up' : 'Down'; const m = moveOutcome(p, items, id, step);
   return reqButton(label, () => sendRequest(m.ops, { key: back, label }), m.why || '');
 }
-function requestLabel(r) {
-  if (r.state === 'rejected') return 'not applied';
-  return r.kind === 'move' ? 'moved, not in the file yet' : `${r.kind} requested`;
-}
+// The label of a request that is not a move. A row that the open move requests put away from its place in the file has
+// the label "moved, not in the file yet" in place of a label for each move request.
+const requestLabel = (r) => (r.state === 'rejected' ? 'not applied' : `${r.kind} requested`);
 // "Up next": the runner queue, then the backlog items. Only an item of the backlog file has the buttons of a request.
 function upNext(p) {
   const items = p.upNext.filter((it) => p.requestFile && it.source === p.requestFile);
   // The items of the backlog file show in the requested order, at the places of the file items; the other rows stay.
-  const byId = new Map(items.map((it) => [it.id, it]));
-  const shown = requestedOrder(items.map((it) => it.id), p.requests.filter((r) => r.state === 'open' && r.kind === 'move')).map((id) => byId.get(id));
+  const byId = new Map(items.map((it) => [it.id, it])); const file = items.map((it) => it.id);
+  const moves = p.requests.filter((r) => r.state === 'open' && r.kind === 'move'); const order = requestedOrder(file, moves);
+  const shown = order.map((id) => byId.get(id)); const moved = new Set(order.filter((id, i) => file[i] !== id));
   let next = 0;
   const rows = p.upNext.map((row) => (items.includes(row) ? shown[next++] : row)).map((it) => {
-    const key = `${p.name}|${it.source}|${it.id}`; const mine = items.includes(it) ? p.requests.filter((r) => r.itemId === it.id) : [];
+    const key = `${p.name}|${it.source}|${it.id}`; const mine = items.includes(it) ? p.requests.filter((r) => r.itemId === it.id && !(r.kind === 'move' && r.state === 'open')) : [];
     const long = it.title.length >= 160 || (it.detail || '').length >= 4000;
     const editKey = `edit|${key}`; const editing = drafts.has(editKey); const back = (label) => ({ key, label });
     return h('details', { class: 'un', 'data-k': key, open: open.has(key) || editing, ontoggle: (e) => { if (e.target.open) open.add(key); else open.delete(key); } },
-      h('summary', {}, h('span', { class: 'id' }, it.id), h('span', {}, it.title), mine.map((r) => h('span', { class: 'tag' }, requestLabel(r)))),
+      h('summary', {}, h('span', { class: 'id' }, it.id), h('span', {}, it.title), mine.map((r) => h('span', { class: 'tag' }, requestLabel(r))), moved.has(it.id) ? h('span', { class: 'tag' }, 'moved, not in the file yet') : null),
       editing ? h('div', { class: 'dt' }, requestForm(p, editKey, back('Edit')))
         : h('div', { class: 'dt' }, it.detail || 'No more detail in the file.'), h('div', { class: 'dt meta' }, it.source),
       items.includes(it) ? h('div', { class: 'dt marks' },
@@ -323,7 +323,10 @@ function upNext(p) {
   const addKey = `add|${p.name}`; const addBack = { key: addKey, label: 'Add an item' };
   const form = !p.requestFile ? null : drafts.has(addKey) ? h('div', { class: 'addform', 'data-k': addKey }, requestForm(p, addKey, addBack))
     : h('div', { class: 'marks addform', 'data-k': addKey }, reqButton('Add an item', () => openForm(addKey, { kind: 'add', itemId: null, title: '', detail: '' })));
-  return [rows.length || adds.length ? [rows, adds] : h('div', { class: 'meta' }, 'No open item that the control plane can read.'), form];
+  // "Reset order": one button below the list, only while a row is moved. It cancels each open move request of the project.
+  const resetKey = `reset|${p.name}`;
+  const reset = !moved.size ? null : h('div', { class: 'marks addform', 'data-k': resetKey }, reqButton('Reset order', () => sendRequest(moves.map((r) => ({ cancel: r.id })), { key: resetKey, label: 'Reset order', alt: addBack })));
+  return [rows.length || adds.length ? [rows, adds] : h('div', { class: 'meta' }, 'No open item that the control plane can read.'), reset, form];
 }
 const markButton = (f, action, label) => h('button', { class: 'copy', type: 'button', onclick: () => markFinding(f, action) }, label);
 // A finding is one row: its priority mark, the project, the title and the age. A click opens the evidence, the fix,
