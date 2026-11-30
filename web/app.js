@@ -198,7 +198,8 @@ async function sendRequest(body, cancelId) {
   try {
     const r = await fetch(cancelId ? `/api/backlog/requests/${cancelId}/cancel` : '/api/backlog/requests', cancelId ? { method: 'POST' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     markFault = r.ok ? '' : r.status === 404 ? `${name} was not kept: the item or the request is no longer open.` : r.status === 409 ? `${name} was not kept: too many open requests, or the item text is too long for an edit.` : `${name} was not kept (${r.status}). Try again.`;
-    if (r.ok) draft = null;
+    // A kept request closes its form. The focus leaves the form, so the next load draws the page with the new label.
+    if (r.ok) { draft = null; document.activeElement?.blur?.(); lastKey = ''; }
   } catch { markFault = `${name} was not kept: the server does not answer.`; }
   await load();
 }

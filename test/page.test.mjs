@@ -15,6 +15,7 @@ import { buildState } from '../src/view.mjs';
 
 // The fake page: only what web/app.js uses. A selector that this engine does not know throws, so a new selector in
 // the page shows here and is not read as "no element".
+let focusDoc = null; // the fake document of the page: focus() and blur() change its activeElement
 class Text { constructor(data) { this.nodeType = 3; this.data = String(data); this.parent = null; } get textContent() { return this.data; } }
 class El {
   constructor(tag) { this.nodeType = 1; this.tagName = tag.toUpperCase(); this.attrs = new Map(); this.childNodes = []; this.parent = null; this.listeners = {}; this.open = false; this.tabIndex = 0; }
@@ -43,7 +44,8 @@ class El {
   replaceChildren(...nodes) { for (const n of this.childNodes) n.parent = null; this.childNodes = []; this.append(...nodes); }
   remove() { if (this.parent) { this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1); this.parent = null; } }
   replaceWith(node) { const p = this.parent; if (!p) return; const i = p.childNodes.indexOf(this); p.append(node); p.childNodes.splice(p.childNodes.indexOf(node), 1); p.childNodes.splice(i, 1, node); this.parent = null; }
-  focus() {} scrollIntoView() {}
+  focus() { if (focusDoc) focusDoc.activeElement = this; } blur() { if (focusDoc && focusDoc.activeElement === this) focusDoc.activeElement = focusDoc.body; } scrollIntoView() {}
+  closest(sel) { for (let e = this; e; e = e.parent) if (e.nodeType === 1 && one(e, sel.split('.').map((x, i) => (i ? `.${x}` : x)).filter((x) => x !== ''))) return e; return null; }
   getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }; }
   *descendants() { for (const c of this.children) { yield c; yield* c.descendants(); } }
   querySelectorAll(sel) { const parts = parse(sel); return [...this.descendants()].filter((e) => matches(e, parts, this)); }
@@ -92,7 +94,8 @@ async function openPage(state) {
   vm.runInContext(fs.readFileSync(path.join(REPO, 'web', 'app.js'), 'utf8'), ctx, { filename: 'web/app.js' });
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); // the first load() answers
   const run = (code) => vm.runInContext(code, ctx);
-  return { byId, run, timers, posts };
+  focusDoc = document;
+  return { byId, run, timers, posts, document };
 }
 // Each click and each toggle of the page as it is now. A handler that calls a function with no definition throws.
 async function useEach(page) {
@@ -220,7 +223,12 @@ test('PAGE-1 (BREQ-10, BREQ-11) each button and the form of a backlog request se
   const fill = async (title, detail) => {
     const form = page.byId.main.querySelector('form.req'); const [t, x] = [form.querySelector('input'), form.querySelector('textarea')];
     t.value = title; for (const fn of t.listeners.input) fn({ target: t }); x.value = detail; for (const fn of x.listeners.input) fn({ target: x });
-    page.posts.length = 0; for (const fn of form.listeners.submit) await fn({ preventDefault() {} }); return page.posts;
+    // The focus is in the form when it is sent (Enter in the title): the page must still draw the new state after the send.
+    t.focus(); assert.ok(page.document.activeElement.closest('form.req'));
+    page.posts.length = 0; for (const fn of form.listeners.submit) await fn({ preventDefault() {} });
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); // the send and the load answer
+    assert.equal(page.byId.main.querySelector('form.req'), null, 'the form closes after a kept request');
+    return page.posts;
   };
   await click(button('B3', 'Edit'));
   assert.deepEqual(await fill('New title', 'New text.\nMore.'), [body({ kind: 'edit', itemId: 'B3', title: 'New title', detail: 'New text.\nMore.' })]);
