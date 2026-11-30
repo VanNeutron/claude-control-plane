@@ -1,6 +1,6 @@
 # Spec: no workflow name of a fork run in a finding
 
-Tier: Sensitive. It changes the schema of `ci_runs` and the `gh` call of the scan. Status: a draft. It waits for the yes of the maintainer (section 8) before the build.
+Tier: Sensitive. It changes the schema of `ci_runs` and the `gh` call of the scan. Status: the maintainer agreed to the essentials (section 9). The build is in item B10; section 10 has its notes.
 
 ## 1. The problem
 The author of a fork controls the workflow name of a run that a pull request from the fork starts. The rules `ci-slow` and `ci-pr-slow` (`src/findings.mjs`) put that name into the title of a finding. The page, the brief and the copied prompt then show it. The prompt marks the name as data, but the title shows it as is. The store has no mark that tells a fork run from a run of the repository itself.
@@ -54,3 +54,9 @@ Each test of absence pre-populates `ci_runs` with runs of the repository that ma
 2. The store keeps one flag for each run, not the name of the fork.
 3. A fork run makes no finding for a slow or hung run, and its workflow name is not shown.
 4. Rows of an older store count as fork runs; a usual time can be absent for some days.
+
+## 10. Notes from the build
+- Check 3.4, on 2026-11-30: for the last 10 runs of this repository, the REST read and `gh run list` gave the same `workflowName`, branch, event, status, conclusion, commit and times.
+- The fake `gh` of FORK-1, FORK-6 and FORK-8 (`fakeGhRest` in `test/helpers.mjs`) gives the full REST object and runs the real jq filter of the scan with the `jq` of the system. So the tests read the filter itself, not a copy of its output.
+- The filter `fork = 0` in `select distinct workflow` of `ci-pr-slow` is a second guard: `usualSeconds` already counts no fork run. Its mutation alone makes no test fail; the mutation of `usualSeconds` makes FORK-3 fail.
+- The demo, and the fixtures that put rows into `ci_runs` by hand, write `fork: 0`: a row with null is not shown.
