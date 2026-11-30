@@ -574,7 +574,7 @@ function draw() {
   drawRail();
   const y = window.scrollY;
   document.getElementById('main').replaceChildren(...(selected ? project(state.projects.find((p) => p.name === selected)) : allProjects()).flat().filter(Boolean),
-    h('p', { class: 'legend' }, 'Orange filled square 1: needs you now · orange outline square 2: needs you today · grey ring 3: clean-up · blue: work in progress · yellow triangle: above a guide · red cross: over a limit or failed · grey: normal. This page only shows. Fix a problem at its source, in Claude Code.'));
+    h('p', { class: 'legend' }, 'Orange filled square 1: needs you now · orange outline square 2: needs you today · grey ring 3: clean-up · blue: work in progress · yellow triangle: above a guide · red cross: over a limit or failed · grey: normal. This page shows the state and keeps your backlog requests; it changes no file. Fix a problem at its source, in Claude Code.'));
   const flow = document.querySelector('.flow'); wires.disconnect(); if (flow) wires.observe(flow);
   window.scrollTo(0, y);
 }
