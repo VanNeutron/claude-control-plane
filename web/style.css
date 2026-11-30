@@ -161,7 +161,7 @@ table.grid td.p button { display: inline-flex; align-items: center; gap: 8px; co
 #machine .sess { display: flex; align-items: center; gap: 6px; } #machine .sess .nm { flex: 0 0 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--body); }
 #machine .sess svg.bar { flex: 1; min-width: 0; } #machine .sess .gb { flex: none; width: 26px; text-align: right; color: var(--text); }
 /* Backlog requests (docs/specs/backlog-requests.md): the buttons of an item, the label of a request, the form. */
-.copy:disabled { color: var(--dim); border-color: var(--line); cursor: default; }
+.copy[aria-disabled="true"] { color: var(--dim); border-color: var(--line); cursor: default; } .marks .why { align-self: center; font-size: 11px; line-height: 16px; color: var(--meta); }
 .un summary { flex-wrap: wrap; } .un summary .tag { flex: none; }
 .addform { margin: 8px 8px 0; }
 form.req { display: flex; flex-direction: column; gap: 8px; white-space: normal; }

@@ -12,6 +12,7 @@ import { thresholds, REPO } from '../src/paths.mjs';
 import { encoded } from '../src/context.mjs';
 import { saveWindows } from '../src/limits.mjs';
 import { buildState } from '../src/view.mjs';
+import { checkBody, saveRequest, cancelRequest, openRequests } from '../src/requests.mjs';
 
 // The fake page: only what web/app.js uses. A selector that this engine does not know throws, so a new selector in
 // the page shows here and is not read as "no element".
@@ -70,8 +71,10 @@ function matches(e, parts, root) {
   return i < 0;
 }
 
-// The page of web/index.html, web/app.js in it, and its first load with the state.
-async function openPage(state) {
+// The page of web/index.html, web/app.js in it, and its first load with the state. state: the state, or a function
+// that gives it at each load. onPost(url, body): a fake server for a POST; it gives the status (default 204).
+async function openPage(state, onPost = () => 204) {
+  const stateNow = typeof state === 'function' ? state : () => state;
   const body = new El('body'); const byId = {};
   for (const id of ['totals', 'rail', 'main']) { byId[id] = new El(id === 'rail' ? 'nav' : id === 'main' ? 'main' : 'div'); byId[id].setAttribute('id', id); body.append(byId[id]); }
   const storage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; };
@@ -85,7 +88,10 @@ async function openPage(state) {
     document, localStorage: storage(), sessionStorage: storage(), console,
     navigator: { clipboard: { writeText: async () => {} } }, location: { reload: () => { throw new Error('the page loaded itself again'); } },
     // A POST of a mark is recorded; each other call gets the state.
-    fetch: async (url, opts) => { if (opts?.method) { posts.push(`${opts.method} ${url}${opts.body ? ` ${opts.body}` : ''}`); return { ok: true, status: 204 }; } return { ok: true, json: async () => JSON.parse(JSON.stringify(state)) }; },
+    fetch: async (url, opts) => {
+      if (opts?.method) { posts.push(`${opts.method} ${url}${opts.body ? ` ${opts.body}` : ''}`); const status = onPost(url, opts.body); return { ok: status < 300, status }; }
+      return { ok: true, json: async () => JSON.parse(JSON.stringify(stateNow())) };
+    },
     setInterval: () => 0, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
     ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(target) { this.fn([{ target }]); } disconnect() {} },
     scrollY: 0, scrollTo: () => {},
@@ -205,15 +211,15 @@ test('PAGE-1 (BREQ-10, BREQ-11) each button and the form of a backlog request se
   const button = (id, label) => [...item(id).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label);
   const click = async (b) => { page.posts.length = 0; for (const fn of b.listeners.click) await fn({ type: 'click', target: b }); return page.posts; };
   // The labels: a move, an edit, a new item and a request that a session did not apply. The markup is text (BREQ-11).
-  for (const [id, label] of [['B4', 'moves before B3'], ['B2', 'edit requested'], ['new', 'add requested'], ['B1', 'not applied']]) assert.ok(item(id).children[0].textContent.includes(label), label);
+  for (const [id, label] of [['B4', 'moved, not in the file yet'], ['B2', 'edit requested'], ['new', 'add requested'], ['B1', 'not applied']]) assert.ok(item(id).children[0].textContent.includes(label), label);
   assert.ok(page.byId.main.textContent.includes(evil)); assert.ok(![...page.byId.main.descendants()].some((e) => e.tagName === 'IMG'), 'no element from the text of a request');
   // An item of the runner queue or of GitHub Issues has no button.
   assert.equal(button('#7', 'Remove'), undefined);
   const body = (o) => `POST /api/backlog/requests ${JSON.stringify({ project: P, ...o })}`;
   assert.deepEqual(await click(button('B2', 'Remove')), [body({ kind: 'remove', itemId: 'B2' })]);
-  // The order of the open move requests is B1 B2 B4 B3.
-  assert.deepEqual(await click(button('B1', 'Down')), [body({ kind: 'move', itemId: 'B1', beforeId: 'B4' })]);
-  // B4 has the target B3 already: its "Up" counts from there, so the new target is two items up from the file.
+  // The page shows B1 B2 B4 B3. "Down" on B1 gives B2 B1 B4 B3: B2 and B3 keep their place, B1 and B4 go before B3.
+  assert.deepEqual(await click(button('B1', 'Down')), [body({ kind: 'move', itemId: 'B1', beforeId: 'B3' }), body({ kind: 'move', itemId: 'B4', beforeId: 'B3' })]);
+  // B4 shows before B3: its "Up" puts it before B2.
   assert.deepEqual(await click(button('B4', 'Up')), [body({ kind: 'move', itemId: 'B4', beforeId: 'B2' })]);
   // B4 "Down" goes back to its place in the file: the move request goes.
   assert.deepEqual(await click(button('B4', 'Down')), ['POST /api/backlog/requests/9/cancel']);
@@ -245,21 +251,22 @@ test('PAGE-1 (B17) Up and Down always send or are off with a reason; each form k
   shop.upNext = ['B1', 'B2', 'B3', 'B4'].map((id) => ({ id, title: `Item ${id}`, detail: 'Text.', source: 'docs/backlog.md' }));
   // The move request of B3 puts B3 before B2: the page shows B1 B3 B2 B4. "Up" on B2 gives the order of the file again.
   shop.requests = [{ id: 9, kind: 'move', itemId: 'B3', beforeId: 'B2', state: 'open' }];
-  const page = await openPage(state); page.run("select('Shop')");
+  let status = 204; const page = await openPage(state, () => status); page.run("select('Shop')");
   const item = (id) => [...page.byId.main.descendants()].find((e) => e.tagName === 'DETAILS' && e.children[0]?.tagName === 'SUMMARY' && e.children[0].children[0]?.textContent === id);
   const button = (id, label) => [...item(id).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label);
   const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const click = async (b) => { page.posts.length = 0; for (const fn of b.listeners.click) await fn({ type: 'click', target: b }); await settle(); return [...page.posts]; };
   const body = (o) => `POST /api/backlog/requests ${JSON.stringify({ project: P, ...o })}`;
-  // (1) Each "Up" and "Down": one POST, or the button is off and its title says why.
+  // (1) Each "Up" and "Down" sends, or the button is off with a visible reason that a screen reader reads with it.
+  const why = (b) => page.byId.main.querySelectorAll('.why').find((e) => e.id === b.getAttribute('aria-describedby'))?.textContent;
   for (const id of ['B1', 'B2', 'B3', 'B4']) for (const label of ['Up', 'Down']) {
     const b = button(id, label);
-    if (b.getAttribute('disabled') != null) { assert.ok(b.getAttribute('title'), `${id} ${label} is off with a reason`); continue; }
-    assert.equal((await click(b)).length, 1, `${id} ${label} sends one request`);
+    if (b.getAttribute('aria-disabled') === 'true') { assert.ok(why(b), `${id} ${label} is off with a reason`); assert.equal(b.getAttribute('disabled'), null, 'a keyboard reaches it'); assert.deepEqual(await click(b), [], 'an off button sends nothing'); continue; }
+    assert.ok((await click(b)).length >= 1, `${id} ${label} sends`);
   }
-  assert.equal(button('B1', 'Up').getAttribute('title'), 'Already first.');
-  assert.equal(button('B4', 'Down').getAttribute('title'), 'Already last.');
-  assert.deepEqual(await click(button('B2', 'Up')), [body({ kind: 'move', itemId: 'B2', beforeId: 'B3' })]);
+  assert.equal(why(button('B1', 'Up')), 'Already first.');
+  assert.equal(why(button('B4', 'Down')), 'Already last.');
+  assert.deepEqual(await click(button('B2', 'Up')), ['POST /api/backlog/requests/9/cancel']);
   assert.deepEqual(await click(button('B3', 'Down')), ['POST /api/backlog/requests/9/cancel']);
   // (3) After a request button, the focus is on the same button of the same item in the new draw.
   const connected = (e) => { while (e && e !== page.document.body) e = e.parent; return e === page.document.body; };
@@ -269,7 +276,7 @@ test('PAGE-1 (B17) Up and Down always send or are off with a reason; each form k
   await click(button('B2', 'Remove'));
   assert.equal(page.document.activeElement, button('B2', 'Remove'));
   // The button is gone after the draw: the focus goes to the row of the item.
-  const cancel = button('B3', 'Cancel: moves before B2'); assert.ok(cancel);
+  const cancel = button('B3', 'Cancel: moved, not in the file yet'); assert.ok(cancel);
   shop.requests = [];
   await click(cancel);
   assert.equal(page.document.activeElement, item('B3').children[0]);
@@ -297,13 +304,95 @@ test('PAGE-1 (B17) Up and Down always send or are off with a reason; each form k
   await click(button('B1', 'Edit'));
   assert.equal(formOf(editKey).querySelector('input').value, 'Item B1');
   await click([...formOf(editKey).descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Close'));
-  // The same move request again changes nothing on the page: "Down" on B1 (B1 before B3, then B2 before B3) is off.
-  shop.requests = [{ id: 20, kind: 'move', itemId: 'B1', beforeId: 'B3', state: 'open' }, { id: 21, kind: 'move', itemId: 'B2', beforeId: 'B3', state: 'open' }, { id: 30, kind: 'add', title: 'New', detail: '', state: 'open' }];
+  shop.requests = [{ id: 30, kind: 'add', title: 'New', detail: '', state: 'open' }];
   await page.run('load()');
-  assert.equal(button('B1', 'Down').getAttribute('title'), 'This move does not change the order.');
   // A request row that is gone after the draw: the focus goes to "Add an item".
   const cancelAdd = button('new', 'Cancel: add requested'); shop.requests = [];
   await click(cancelAdd);
   assert.equal(page.document.activeElement, [...page.byId.main.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'Add an item'));
   assert.doesNotMatch(page.byId.totals.textContent, /fault/);
+  // A send that the server refuses: the form stays open with its text, and the focus goes back into it.
+  await click(button('B2', 'Edit')); const editB2 = formOf('edit|Shop|docs/backlog.md|B2');
+  type(editB2, 'Refused title', 'x'); editB2.querySelector('input').focus(); status = 409;
+  for (const fn of editB2.listeners.submit) await fn({ preventDefault() {} }); await settle();
+  assert.match(page.byId.totals.textContent, /was not kept/);
+  assert.equal(page.document.activeElement, formOf('edit|Shop|docs/backlog.md|B2').querySelector('input'));
+  assert.equal(page.document.activeElement.value, 'Refused title');
+});
+
+// The order that a session makes: it applies each open move request to the file order, oldest first (spec section 1).
+function applyMoves(file, moves) {
+  const order = [...file];
+  for (const m of moves) { order.splice(order.indexOf(m.itemId), 1); if (m.beforeId) order.splice(order.indexOf(m.beforeId), 0, m.itemId); else order.push(m.itemId); }
+  return order;
+}
+const random = (seed) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+// The ids of the backlog rows as the page draws them, top to bottom, and a click on "Up" or "Down" of one row.
+const shownIds = (page) => [...page.byId.main.descendants()].filter((e) => e.tagName === 'DETAILS' && /^B\d+$/.test(e.children[0]?.children[0]?.textContent || '')).map((e) => e.children[0].children[0].textContent);
+async function clickMove(page, id, label) {
+  const row = [...page.byId.main.descendants()].find((e) => e.tagName === 'DETAILS' && e.children[0]?.children[0]?.textContent === id);
+  const b = [...row.descendants()].find((e) => e.tagName === 'BUTTON' && e.textContent === label);
+  page.posts.length = 0; for (const fn of b.listeners.click) await fn({ type: 'click', target: b });
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  return b.getAttribute('aria-disabled') === 'true';
+}
+
+test('PAGE-1 (B17) a click on Up or Down moves only its row, by one place; the page draws the rows in the requested order', async () => {
+  const state = { ...fixture(), version: 'v1' };
+  const shop = state.projects.find((x) => x.name === 'Shop'); const file = ['B1', 'B2', 'B3', 'B4', 'B5', 'B6'];
+  shop.requestFile = 'docs/backlog.md';
+  shop.upNext = file.map((id) => ({ id, title: `Item ${id}`, detail: 'Text.', source: 'docs/backlog.md' }));
+  // A fake server: a move request replaces the open move request of its item; a cancel closes one.
+  let nextId = 1;
+  const onPost = (url, body) => {
+    const c = /^\/api\/backlog\/requests\/(\d+)\/cancel$/.exec(url);
+    if (c) { const i = shop.requests.findIndex((r) => r.id === Number(c[1])); if (i < 0) return 404; shop.requests.splice(i, 1); return 204; }
+    const b = JSON.parse(body); assert.equal(b.kind, 'move');
+    assert.ok(b.itemId !== b.beforeId && file.includes(b.itemId) && (b.beforeId === undefined || file.includes(b.beforeId)), body);
+    shop.requests = shop.requests.filter((r) => r.itemId !== b.itemId);
+    shop.requests.push({ id: nextId++, kind: 'move', itemId: b.itemId, beforeId: b.beforeId ?? null, state: 'open' }); return 204;
+  };
+  let clicks = 0;
+  for (const [seed, more, n] of [[1, false, 80], [2, false, 80], [3, false, 80], [4, true, 60]]) {
+    shop.requests = []; shop.upNextMore = more;
+    const page = await openPage(state, onPost); page.run("select('Shop')"); const rnd = random(seed);
+    assert.deepEqual(shownIds(page), file);
+    for (let k = 0; k < n; k++) {
+      const before = shownIds(page); const at = Math.floor(rnd() * before.length); const step = rnd() < 0.5 ? -1 : 1;
+      const off = await clickMove(page, before[at], step < 0 ? 'Up' : 'Down'); clicks++;
+      const after = shownIds(page); const where = `seed ${seed}, click ${k}: ${step < 0 ? 'Up' : 'Down'} on ${before[at]} of ${before.join(' ')}`;
+      // An off button is only on the first row (Up) or on the last row (Down), and it sends nothing.
+      assert.equal(off, step < 0 ? at === 0 : at === before.length - 1, where);
+      const want = [...before]; if (!off) [want[at], want[at + step]] = [want[at + step], want[at]];
+      assert.deepEqual(after, want, where);
+      if (off) assert.deepEqual(page.posts, [], where);
+      // The rows show the order that the session makes from the open requests; each moved row has its label.
+      assert.deepEqual(after, applyMoves(file, shop.requests), where);
+      for (const r of shop.requests) assert.ok(shownIds(page) && [...page.byId.main.descendants()].some((e) => e.tagName === 'SUMMARY' && e.children[0]?.textContent === r.itemId && e.textContent.includes('moved, not in the file yet')), where);
+      // With more items in the file than on the page, no request puts an item at the end of the file.
+      if (more) assert.ok(shop.requests.every((r) => r.beforeId), where);
+    }
+    assert.doesNotMatch(page.byId.totals.textContent, /fault/);
+  }
+  assert.ok(clicks >= 200);
+});
+
+test('PAGE-1 (B17) the order on the page is the order that bin/control requests gives to a session', async () => {
+  const dirs = machine();
+  const p = repo(dirs, 'Shop', { 'docs/backlog.md': `# Backlog\n\n${[1, 2, 3, 4, 5, 6].map((i) => `- **B${i}. Item ${i}.** Text ${i}.\n`).join('')}` });
+  assert.deepEqual(scan({ ci: false }).errors, []);
+  const db = openDb();
+  // The real write of the server (src/requests.mjs) in its transaction.
+  const onPost = (url, body) => {
+    const now = new Date().toISOString(); const c = /^\/api\/backlog\/requests\/(\d+)\/cancel$/.exec(url);
+    if (c) return cancelRequest(db, Number(c[1]), now);
+    db.exec('begin immediate'); try { return saveRequest(db, checkBody(body), now); } finally { db.exec('commit'); }
+  };
+  const page = await openPage(() => ({ ...buildState(db, thresholds()), version: 'v1' }), onPost); page.run("select('Shop')");
+  const file = ['B1', 'B2', 'B3', 'B4', 'B5', 'B6']; const rnd = random(7);
+  for (let k = 0; k < 40; k++) {
+    const before = shownIds(page); await clickMove(page, before[Math.floor(rnd() * 6)], rnd() < 0.5 ? 'Up' : 'Down');
+    assert.deepEqual(shownIds(page), applyMoves(file, openRequests(db, p).filter((r) => r.kind === 'move')), `click ${k}`);
+  }
+  assert.ok(openRequests(db, p).length > 0, 'the clicks left open move requests');
 });
