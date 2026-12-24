@@ -15,7 +15,8 @@ process.on('exit', () => {
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch (e) { console.error(`This temp folder stays: ${dir} (${e.code})`); }
   }
 });
-// Without these lines a stopped run (Ctrl-C, or the test runner that stops its files) ends with no 'exit' event.
+// Without these lines a test file that gets a stop signal ends with no 'exit' event. Known limit: Ctrl-C on a whole
+// run can still leave folders.
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code));
 
 export function machine() {
