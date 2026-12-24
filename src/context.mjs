@@ -123,7 +123,9 @@ export function hermesFiles(project) {
   const add = (kind, files, limit = null) => { for (const file of files) { const r = real(file); if (r && !seen.has(r) && !closed(r) && isFile(r)) { seen.add(r); out.push({ file, kind, limit }); } } };
   if (project !== 'global') {
     seen.add(real(path.join(project, 'CLAUDE.md'))); // AGENTS.md is often a link to it
-    add('agents', named(project, /^agents\.md$/i)); add('handover', [...named(project, /^handover\.md$/i), ...named(path.join(project, 'docs'), /^handover\.md$/i)]);
+    add('agents', named(project, /^agents\.md$/i));
+    // HANDOVER.md first: when one name is a link to the other, the one row keeps this name, and with it its history.
+    for (const form of [/^handover\.md$/i, /^handoff\.md$/i]) add('handover', [...named(project, form), ...named(path.join(project, 'docs'), form)]);
     return out;
   }
   for (const home of homes()) {
