@@ -176,3 +176,20 @@ test('HFILE-11 a store of an older version gets the two new columns and keeps it
   let db = openDb(); assert.deepEqual(sizes(db, 'global'), [{ path: '~/.claude/CLAUDE.md', kind: 'claude_md', lines: 5, chars: null, char_limit: null }]); db.close();
   db = run(); assert.deepEqual(sizes(db, 'global').map((f) => [f.path, f.chars, f.char_limit]), [['~/.hermes/memories/MEMORY.md', 1, 2200]]); db.close();
 });
+
+test('HFILE-12 HANDOFF.md is a handover file as HANDOVER.md is: at the root and in docs/, in any letter case, one row for each file and one for a link; the growth rule reads it', () => {
+  const { dirs } = setup(); const rows = (db, p) => sizes(db, p).map((f) => [f.path, f.kind, f.lines]);
+  const both = repo(dirs, 'Both', { 'HANDOFF.md': lines(130), 'HANDOVER.md': lines(4), 'docs/HANDOFF.md': lines(5), 'docs/HANDOVER.md': lines(6), 'HANDOFF-old.md': 'x\n', 'my-handoff.md': 'x\n', 'other/HANDOFF.md': 'x\n' });
+  const cased = repo(dirs, 'Cased', { 'Handoff.md': lines(2), 'docs/handoff.MD': lines(3) });
+  // A link in each direction, and one from the root into docs/: one row, with the name HANDOVER.md, as before HANDOFF.md counted.
+  const there = repo(dirs, 'There', { 'HANDOVER.md': lines(7) }); fs.symlinkSync('HANDOVER.md', path.join(there, 'HANDOFF.md'));
+  const back = repo(dirs, 'Back', { 'HANDOFF.md': lines(8) }); fs.symlinkSync('HANDOFF.md', path.join(back, 'HANDOVER.md'));
+  const deep = repo(dirs, 'Deep', { 'docs/HANDOVER.md': lines(9) }); fs.symlinkSync('docs/HANDOVER.md', path.join(deep, 'HANDOFF.md'));
+  history(both, 'HANDOFF.md', [[7, 100]]);
+  let db = run();
+  assert.deepEqual(rows(db, both), [['HANDOFF.md', 'handover', 130], ['HANDOVER.md', 'handover', 4], ['docs/HANDOFF.md', 'handover', 5], ['docs/HANDOVER.md', 'handover', 6]]);
+  assert.deepEqual(rows(db, cased), [['Handoff.md', 'handover', 2], ['docs/handoff.MD', 'handover', 3]]);
+  assert.deepEqual([there, back, deep].map((p) => rows(db, p)), [[['HANDOVER.md', 'handover', 7]], [['HANDOVER.md', 'handover', 8]], [['docs/HANDOVER.md', 'handover', 9]]]);
+  assert.deepEqual(open(db, '%growth:%').map((f) => f.title), [`Both HANDOFF.md grew by 30 lines since ${day(7)}`]); db.close();
+  turn(false); db = run(); assert.deepEqual([both, cased, there, back, deep].map((p) => rows(db, p)), [[], [], [], [], []]); db.close();
+});

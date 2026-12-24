@@ -7,8 +7,20 @@ import { execFileSync } from 'node:child_process';
 
 export const SECRET = 'ZEBRA-CUSTOMER-7731';
 
+// The folders that this process made, by the exact path that mkdtemp gave. They go when the process of the test file
+// ends, also after a failure (CLEAN-1). Never by a name pattern: a folder of another process can have the same form.
+const made = [];
+process.on('exit', () => {
+  for (const dir of made) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch (e) { console.error(`This temp folder stays: ${dir} (${e.code})`); }
+  }
+});
+// Without these lines a stopped run (Ctrl-C, or the test runner that stops its files) ends with no 'exit' event.
+for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => process.exit(code));
+
 export function machine() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'control-')));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'control-')); made.push(temp);
+  const root = fs.realpathSync(temp);
   const dirs = { root, projects: path.join(root, 'Projects'), claude: path.join(root, 'claude'), data: path.join(root, 'data') };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   process.env.CONTROL_PROJECTS_DIR = dirs.projects; process.env.CONTROL_CLAUDE_DIR = dirs.claude; process.env.CONTROL_DATA_DIR = dirs.data;

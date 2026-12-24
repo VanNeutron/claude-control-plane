@@ -119,7 +119,7 @@ The scan moves the lines into `hermes_waits` and marks the session (`waiting`); 
 | `hermes_memory`, `hermes_user` | `memories/MEMORY.md` and `memories/USER.md` of each profile | Characters |
 | `soul` | `SOUL.md` of each profile | Growth |
 | `agents` | `AGENTS.md` of each profile, and the one at the root of a project (not one that is a link to `CLAUDE.md`) | Growth |
-| `handover` | `HANDOVER.md` at the root or in `docs/` of a project, in any letter case | Growth |
+| `handover` | `HANDOVER.md` and `HANDOFF.md`, at the root or in `docs/` of a project, in any letter case. Each file has a row; when one is a link to the other, there is one row, with the name `HANDOVER.md` | Growth |
 | `skill` | Each `SKILL.md` in `skills/` of a profile and in the folders `skills.create_dir` and `skills.external_dirs` of its config. Not a skill that Hermes brought (`.bundled_manifest`, `.curator_suppressed`), not one of its hub (`.hub/lock.json`), not an archived one. Only the `SKILL.md`, not the other files of a skill | Growth |
 
 The store keeps the path, the kind, the lines, the bytes and, for the first row, the characters and the limit (`context_files.chars`, `char_limit`), and one row each day in `context_history`. A file that two profiles share counts one time. A file whose real place is in a folder of `neverOpen` is not opened. With the switch off, no file of Hermes is opened, and the rows and their history leave the store (HFILE-7).
@@ -130,4 +130,4 @@ The store keeps the path, the kind, the lines, the bytes and, for the first row,
 
 **The audit** (the checks with no model, and the run with a model) also gets `AGENTS.md`, `SOUL.md` and the skill with the folder name `software-factory`; the name is in the code and not a setting. It never gets the memory folder of a profile. The check is on the real path, so an import in a `CLAUDE.md` or a link does not lead there, also with the switch off (HFILE-9). A change of one of the files of `~/.hermes` makes each project due, as a change of `~/.claude/CLAUDE.md` does.
 
-**In the JSON.** `contextFiles` and `globalFiles` have the new kinds, with `chars` and `charLimit` (null for the others). The page in `web/` shows their lines, not the characters. Tests HFILE-1 to HFILE-11.
+**In the JSON.** `contextFiles` and `globalFiles` have the new kinds, with `chars` and `charLimit` (null for the others). The page in `web/` shows their lines, not the characters. Tests HFILE-1 to HFILE-12.
