@@ -38,7 +38,7 @@ The question of a blocked card and the short label of a subagent. The backend of
 - A new Hermes version can change its tables. A missing column gives fewer facts and one finding, never a failed scan.
 
 ## 8. Sessions, headless runs and subagents: as built (`src/hermes.mjs`)
-Sections 3 and 6 name more than is built. Files and drift are a later part. Cards, stages and waits are in sections 9 and 10.
+Cards, stages and waits are in sections 9 and 10, files and drift in section 11.
 
 **The switch.** `hermes` in `config/thresholds.json`, false by default; only the value `true` turns it on. Off: the scan opens no file of Hermes (HERMES-3), and the rows of an earlier scan leave the store. The folder is `~/.hermes`; a test sets `CONTROL_HERMES_DIR`.
 
@@ -110,3 +110,24 @@ Approved: the last run says `review_outcome: approved`, or the last hand-over be
 Hermes gives a shell hook the events `on_human_input_request` and `on_human_input_resolved`: an approval, a password (`sudo`), a question (`clarify`) or a form (`elicitation`). Their JSON also holds the prompt. The recorder appends one line to `hermes-waits.jsonl` in the data folder (mode 600): the event (`request` or `resolved`), the kind, the session id and the time. It never writes the prompt, and a field that is not one word gives no line (HERMES-17). It prints nothing, because Hermes reads the output of a hook, and exits 0 on each error. `bin/install` does not install it; the README has the lines for the config of Hermes.
 
 The scan moves the lines into `hermes_waits` and marks the session (`waiting`); the wait of a subagent marks the session at the top. A wait ends with its answer, with the end of its session, with a message more than 30 seconds after the request, or after 12 hours. A session that waits stays on the page and has a finding of priority 1 (HERMES-18). With the switch off, the lines are deleted and not read. The scan sends no notification for a chat that waits: Hermes asks by itself.
+
+## 11. Files and drift: as built (`src/context.mjs`, `src/findings.mjs`, `src/audit.mjs`)
+**What counts**, only with the switch on. The default profile is `~/.hermes`, another one is `~/.hermes/profiles/<name>`.
+
+| Kind | File | Limit |
+|---|---|---|
+| `hermes_memory`, `hermes_user` | `memories/MEMORY.md` and `memories/USER.md` of each profile | Characters |
+| `soul` | `SOUL.md` of each profile | Growth |
+| `agents` | `AGENTS.md` of each profile, and the one at the root of a project (not one that is a link to `CLAUDE.md`) | Growth |
+| `handover` | `HANDOVER.md` at the root or in `docs/` of a project, in any letter case | Growth |
+| `skill` | Each `SKILL.md` in `skills/` of a profile and in the folders `skills.create_dir` and `skills.external_dirs` of its config. Not a skill that Hermes brought (`.bundled_manifest`, `.curator_suppressed`), not one of its hub (`.hub/lock.json`), not an archived one. Only the `SKILL.md`, not the other files of a skill | Growth |
+
+The store keeps the path, the kind, the lines, the bytes and, for the first row, the characters and the limit (`context_files.chars`, `char_limit`), and one row each day in `context_history`. A file that two profiles share counts one time. A file whose real place is in a folder of `neverOpen` is not opened. With the switch off, no file of Hermes is opened, and the rows and their history leave the store (HFILE-7).
+
+**The limits of the memory** come from `config.yaml` of the profile (`memory.memory_char_limit`, `memory.user_char_limit`), else from the defaults of Hermes, 2200 and 1375. That file can hold keys: the scan reads it in memory and takes these two numbers and the folders of the skills, nothing else (SCAN-2 plants the secret in it). It is read by a few lines of code and not by a YAML reader, so a value in a rare form (an anchor, a variable) counts as not set. The characters are counted as Hermes does: the entries with no space around them, each one time, with the sign between them. At 90% (`hermesMemoryPct`) a finding names the numbers and no text.
+
+**Growth** is for each instruction file and decision log, also of Claude Code and also with the switch off; not for the memory of Hermes, which has its own limit. A finding opens when a file has more than 25 lines (`growthLines`) and more than 10% (`growthPct`) more than 7 days ago (`growthDays`). The base is the row of `context_history` from that day, or the newest one before it if the Mac was off, but not one older than 14 days. With less history there is no finding. The finding closes by itself when the size of 7 days ago is near the size of now. A `CLAUDE.md` counts with its imports, a rules folder as one.
+
+**The audit** (the checks with no model, and the run with a model) also gets `AGENTS.md`, `SOUL.md` and the skill with the folder name `software-factory`; the name is in the code and not a setting. It never gets the memory folder of a profile. The check is on the real path, so an import in a `CLAUDE.md` or a link does not lead there, also with the switch off (HFILE-9). A change of one of the files of `~/.hermes` makes each project due, as a change of `~/.claude/CLAUDE.md` does.
+
+**In the JSON.** `contextFiles` and `globalFiles` have the new kinds, with `chars` and `charLimit` (null for the others). The page in `web/` shows their lines, not the characters. Tests HFILE-1 to HFILE-11.

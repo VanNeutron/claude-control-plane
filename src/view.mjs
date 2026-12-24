@@ -7,6 +7,7 @@ import { REPO, projectsSetting } from './paths.mjs';
 import { heldPr, mergedPr, openPr } from './runner.mjs';
 import { cardNow } from './hermes.mjs';
 import { backlogFileOf } from './requests.mjs';
+import { sizeBefore } from './context.mjs';
 
 const STAGES = ['queued', 'building', 'committed', 'ci', 'merged'];
 const CATEGORIES = ['instructions', 'friction', 'backlog', 'harness', 'repo', 'cost', 'ci'];
@@ -221,10 +222,9 @@ export function buildState(db, limits, now = new Date().toISOString()) {
 }
 
 function contextFiles(db, project, limits, now) {
-  const weekAgo = new Date(Date.parse(now) - 7 * 86400000).toISOString().slice(0, 10);
   return db.prepare('select * from context_files where project = ? order by path').all(project).map((f) => {
-    const old = db.prepare('select lines from context_history where project = ? and path = ? and day <= ? order by day desc limit 1').get(project, f.path, weekAgo);
+    const old = sizeBefore(db, f, now, 7);
     const limit = f.kind === 'claude_md' ? limits.claudeMdLines : f.kind === 'memory' ? limits.memoryMdLines : null;
-    return { path: f.path, kind: f.kind, lines: f.lines, bytes: f.bytes, limit, over: Boolean(limit && f.lines > limit), weekGrowth: old ? f.lines - old.lines : null };
+    return { path: f.path, kind: f.kind, lines: f.lines, bytes: f.bytes, limit, chars: f.chars, charLimit: f.char_limit, over: Boolean((limit && f.lines > limit) || (f.char_limit && f.chars > f.char_limit)), weekGrowth: old ? f.lines - old.lines : null };
   });
 }

@@ -11,6 +11,7 @@ import { claudeDir, projectsDir, dataDir, ensureDataDir, thresholds, REPO, never
 import { openDb, insert } from './db.mjs';
 import { findProjects } from './git.mjs';
 import { instructionFiles, auditPath } from './audit.mjs';
+import { hermesPrivate } from './context.mjs';
 
 // The launchd agent has no ~/.local/bin in its PATH: the full path of the installed command.
 export const claudeBin = () => process.env.CONTROL_CLAUDE_BIN || path.join(os.homedir(), '.local', 'bin', 'claude');
@@ -25,9 +26,10 @@ const real = (f) => { try { return fs.realpathSync.native(f); } catch { return n
 const inside = (p, d) => { const a = p.toLowerCase(); const b = d.toLowerCase(); return a === b || a.startsWith(`${b}/`); };
 const MAX_COPY = 1 << 20; // a global instruction file above 1 MB is not copied
 
-// Folders that the model never gets: the folders of "neverOpen" and ~/.claude/projects (transcripts and memory of all sessions).
+// Folders that the model never gets: the folders of "neverOpen", ~/.claude/projects (transcripts and memory of all sessions),
+// and the memory and the user profile of Hermes, also with the switch "hermes" off (this lists names and opens no file).
 function forbidden() {
-  const list = [...neverOpen().map((n) => path.join(projectsDir(), n)), path.join(claudeDir(), 'projects')];
+  const list = [...neverOpen().map((n) => path.join(projectsDir(), n)), path.join(claudeDir(), 'projects'), ...hermesPrivate()];
   return [...new Set([...list, ...list.map(real).filter(Boolean)])];
 }
 
