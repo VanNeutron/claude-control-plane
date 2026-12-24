@@ -6,7 +6,7 @@ import { dataDir, ensureDataDir, thresholds, projectsDir } from './paths.mjs';
 import { findProjects, scanGit } from './git.mjs';
 import { sampleMachine } from './machine.mjs';
 import { ingestEvents, dropTaken, scanTranscripts, scanSubagents, linkClaims } from './sessions.mjs';
-import { scanHermes, clearHermes, keepHermes } from './hermes.mjs';
+import { scanHermes, clearHermes, dropWaits } from './hermes.mjs';
 import { scanRunner } from './runner.mjs';
 import { scanCi } from './ci.mjs';
 import { scanBacklog } from './backlog.mjs';
@@ -69,9 +69,10 @@ export function scan({ db: given, ci = true, limits: override = {} } = {}) {
     const audit = step('audit', () => auditFindings(db, projects, errors, limits), false);
     if (step('events', () => ingestEvents(db, worktreeMap)) !== undefined) dropTaken();
     step('transcripts', () => scanTranscripts(db, worktreeMap));
-    step('subagents', () => keepHermes(db, () => scanSubagents(db)));
+    step('subagents', () => scanSubagents(db));
     // Hermes, a second source, off by default (docs/specs/hermes-source.md). Only true turns it on. Off: no file of Hermes is opened.
     const hermes = step('hermes', () => (limits.hermes === true ? scanHermes(db, worktreeMap) : clearHermes(db))); errors.push(...(hermes?.errors || []));
+    if (hermes) dropWaits(); // after the commit, as dropTaken
     step('claims', () => linkClaims(db));
     step('limits', () => scanLimits(db));
     step('machine', () => sampleMachine(db, now, runnerPids, limits.sampleKeepDays));

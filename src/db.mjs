@@ -1,5 +1,5 @@
 // The one local store. Each table is a view of the machine at the last scan, except events, samples,
-// context_history, audit_runs and findings, which keep time.
+// context_history, audit_runs, hermes_waits and findings, which keep time.
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dbPath, ensureDataDir } from './paths.mjs';
@@ -36,6 +36,9 @@ create table if not exists prs (project text, number int, branch text, state tex
 create table if not exists subagents (id text primary key, session_id text, type text, model text, first_at text, last_at text, finished int default 0,
   tokens int default 0, context_tokens int default 0, tool_calls int default 0, last_tool text, last_msg text, offset int default 0, size int default 0, parent_id text,
   source text not null default 'claude', running_tool text, context_window int);
+create table if not exists hermes_cards (board text, id text, title text, project text, stage text, running int, lost int, wait text, done int, approved int, pr int,
+  session_id text, created_at text, started_at text, ended_at text, primary key (board, id));
+create table if not exists hermes_waits (id integer primary key, session_id text, kind text, at text);
 create table if not exists limits (name text primary key, used_pct real, resets_at text, seen_at text);
 create table if not exists claims (finding_id int primary key, root text, pr int, at text, session_id text);
 create table if not exists finding_marks (finding_id int primary key, seen_at text, shelved_until text);

@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { usualSeconds, isDefaultBranchRun } from './ci.mjs';
 import { heldPr, mergedPr } from './runner.mjs';
+import { cardNow } from './hermes.mjs';
 import { NOTE } from './requests.mjs';
 import { REPO } from './paths.mjs';
 import os from 'node:os';
@@ -10,6 +11,8 @@ import os from 'node:os';
 // The folder of the control plane, with "~" for the home folder (the fix of a finding names its command).
 const CONTROL = REPO.startsWith(os.homedir() + path.sep) ? `~${REPO.slice(os.homedir().length)}` : REPO;
 
+// The waits of a Hermes card that are not a merge (waitOf in src/hermes.mjs).
+const CARD_WAITS = { question: 'waits for your answer', capability: 'is blocked: it needs something that only you can do', transient: 'is blocked by a fault that can pass', gave_up: 'is blocked: its runs failed and Hermes stopped trying' };
 const RED = ['failure', 'timed_out', 'startup_failure'];
 const minutes = (s) => (s < 600 ? Math.round(s / 6) / 10 : Math.round(s / 60)); // one decimal below 10 minutes
 
@@ -89,7 +92,7 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
     for (const w of all("select * from workstreams where project = ? and stage = 'lost'", P))
       add(P, 'harness', 'cleanup', `lost:${w.name}`, `Runner session of ${w.item} ended with no result`, `Its process is gone and its record has no end. Log: ${w.name}`, `In ${name}: read the log of the session in .runner/logs/.`);
     // A session that ended with no end event (a crash, a restart) must not wait for ever: 12 hours is the limit.
-    for (const s of all('select * from sessions where project = ? and waiting is not null and ended_at is null and last_at > ?', P, new Date(Date.parse(now) - 12 * 3600000).toISOString()))
+    for (const s of all("select * from sessions where project = ? and source = 'claude' and waiting is not null and ended_at is null and last_at > ?", P, new Date(Date.parse(now) - 12 * 3600000).toISOString()))
       add(P, 'harness', 'blocking', `waiting:${s.id}`, s.waiting === 'permission_prompt' ? 'A session waits for a permission' : 'A session waits for you', `Session ${s.id.slice(0, 8)} (${s.kind}), since its last event at ${s.last_at}`, `Open the session of ${name} in Claude Code.`);
     // Backlog
     const b = backlogs.get(P);
@@ -99,6 +102,17 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
     if (waiting.length) add(P, 'backlog', 'cleanup', 'backlog-requests', `${waiting.length} backlog request${waiting.length === 1 ? ' waits' : 's wait'} for a session`, `The oldest is from ${waiting[0].created_at}. The page keeps each request in the store; only a session changes the backlog file.`,
       `In the folder of ${name}: run "${CONTROL}/bin/control requests". Write each request into the backlog file in the format of the file, and open the pull request of the project. Then run "${CONTROL}/bin/control requests done <id>" for each request that you wrote, or "reject <id>" for one that does not fit (the item is gone, or the text does not fit). ${NOTE}`);
   }
+  // Hermes, the second source (docs/specs/hermes-source.md, sections 9 and 10). A card or a chat in no project is "global".
+  // The tables are empty while the switch is off. No text of a question: the store does not have it.
+  for (const c of all('select * from hermes_cards order by board, id')) {
+    const { wait, lost } = cardNow(db, c); const key = `hermes-${c.board}-${c.id}`; const where = c.project || 'global';
+    const evidence = `${c.title}\nBoard ${c.board}`; const open = `In Hermes: open card ${c.id} on the board "${c.board}"`;
+    if (wait === 'merge') add(where, 'harness', 'blocking', `waiting-merge:${key}`, `Hermes card ${c.id} waits for your merge`, `${evidence}\n${c.pr ? `Pull request #${c.pr}` : 'Approved, with no pull request: the work is on a local branch'}`, `${open}, look at the change, then merge it or say what must change.`);
+    else if (wait) add(where, 'harness', 'blocking', `blocked:${key}`, `Hermes card ${c.id} ${CARD_WAITS[wait]}`, evidence, wait === 'question' ? `${open} and answer its question.` : `${open}, read why it stopped, and unblock it when the cause is gone.`);
+    if (lost) add(where, 'harness', 'cleanup', `lost:${key}`, `Hermes card ${c.id} stopped without a word`, `${evidence}\nThe board says that it runs, but its process is gone.`, `${open} and read the log of its last run.`);
+  }
+  for (const s of all("select * from sessions where source = 'hermes' and waiting is not null and ended_at is null"))
+    add(s.project || 'global', 'harness', 'blocking', `waiting:${s.id}`, `A Hermes session waits for ${s.waiting === 'approval' ? 'an approval' : s.waiting === 'sudo' ? 'a password' : 'your answer'}`, `Session ${s.id.slice(0, 40)} (${s.entrypoint || s.kind})`, 'Open that session in Hermes and answer it there.');
   // The control plane itself: a scan with an error, or a scan that is near its limit of 30 seconds.
   if (scanInfo.errors.length) add('global', 'harness', 'cleanup', 'scan-errors', `The scan of the control plane had ${scanInfo.errors.length} error(s)`, scanInfo.errors.slice(0, 6).join('\n'), 'In the folder of the control plane: run "bin/control scan" and read the errors. A source with an error keeps its old data.');
   if (scanInfo.ms > limits.scanSlowSeconds * 1000) add('global', 'harness', 'cleanup', 'scan-slow', `The scan of the control plane took ${Math.round(scanInfo.ms / 1000)} seconds; its limit is 30`, 'The dashboard shows the longest steps on the scan time in the header.', 'In the folder of the control plane: find the slow step with "bin/control status".');

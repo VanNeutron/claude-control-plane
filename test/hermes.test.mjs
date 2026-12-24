@@ -3,9 +3,10 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { machine, repo, write, snapshot, dump } from './helpers.mjs';
-import { openDb } from '../src/db.mjs';
+import { machine, repo, write, sh, snapshot, dump, SECRET } from './helpers.mjs';
+import { openDb, insert } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
 import { scanHermes } from '../src/hermes.mjs';
 import { buildState } from '../src/view.mjs';
@@ -203,4 +204,193 @@ test('HERMES-10 a store of an older version gets the new columns, and its rows a
   old.exec("create table sessions (id text primary key); create table subagents (id text primary key); insert into sessions values ('a'); insert into subagents values ('b')"); old.close();
   const db = openDb(file); for (const t of ['sessions', 'subagents']) assert.deepEqual(plain(db.prepare(`select source, running_tool, context_window from ${t}`).get()), { source: 'claude', running_tool: null, context_window: null });
   assert.ok(dump(db)); db.close();
+});
+
+// --- The Kanban boards of Hermes (docs/specs/hermes-source.md, section 9) ---
+const TASKS = { id: 'text primary key', title: 'text', body: 'text', status: 'text', block_kind: 'text', current_run_id: 'int', workspace_path: 'text', branch_name: 'text', created_at: 'int', started_at: 'int', completed_at: 'int', result: 'text' };
+const RUNS = { id: 'integer primary key', task_id: 'text', outcome: 'text', started_at: 'int', ended_at: 'int', worker_pid: 'int', claim_expires: 'int', summary: 'text', error: 'text', metadata: 'text' };
+const EVENTS = { id: 'integer primary key', task_id: 'text', run_id: 'int', kind: 'text', payload: 'text' };
+// A board in the Hermes folder of the test. slug null: the default board. A run with a session gets the event that names it.
+function board(x, slug = null, { without = [] } = {}) {
+  const file = slug ? path.join(x.root, 'kanban', 'boards', slug, 'kanban.db') : path.join(x.root, 'kanban.db');
+  fs.mkdirSync(path.dirname(file), { recursive: true }); const h = new DatabaseSync(file); h.exec('pragma journal_mode = wal');
+  for (const [name, cols] of [['tasks', TASKS], ['task_runs', RUNS], ['task_events', EVENTS]]) h.exec(`create table ${name} (${Object.entries(cols).filter(([c]) => !without.includes(`${name}.${c}`)).map(([c, t]) => `${c} ${t}`).join(', ')})`);
+  const add = (name, row) => { const keys = Object.keys(row).filter((c) => !without.includes(`${name}.${c}`)); return Number(h.prepare(`insert into ${name} (${keys}) values (${keys.map(() => '?')})`).run(...keys.map((c) => row[c])).lastInsertRowid); };
+  const t = Math.floor(nowS());
+  const run = (task_id, outcome, { session, metadata, ...over } = {}) => {
+    const id = add('task_runs', { task_id, outcome, started_at: t - 600, ended_at: outcome ? t - 300 : null, metadata: metadata ? JSON.stringify(metadata) : null, ...over });
+    if (session) add('task_events', { task_id, run_id: id, kind: 'owner_admitted', payload: JSON.stringify({ session_id: session }) });
+    return id;
+  };
+  const card = (id, status, over = {}) => add('tasks', { id, title: `Title of ${id}`, status, created_at: t - 3600, ...over });
+  return { h, t, card, run, current: (id, runId) => h.prepare('update tasks set current_run_id = ? where id = ?').run(runId, id), close: () => h.close() };
+}
+const cardsOf = (list) => Object.fromEntries(list.map((c) => [c.id, c]));
+const facts = (list, ...fields) => Object.fromEntries(list.map((c) => [c.id, fields.map((f) => c[f])]));
+const state = (db) => buildState(db, thresholds());
+const openKeys = (db) => db.prepare("select key, severity from findings where closed_at is null and key like '%hermes-%' order by key").all().map((f) => `${f.key.split('|')[1]} ${f.severity}`);
+const shaOf = (n) => String(n).repeat(40).slice(0, 40);
+const pull = (db, project, number, over = {}) => insert(db, 'prs', { project, number, branch: `b${number}`, state: 'OPEN', draft: 0, comments: 0, title: `Change ${number}`, sha: shaOf(number), updated_at: new Date().toISOString(), ...over });
+const MERGED = () => ({ state: 'MERGED', merged_at: new Date().toISOString() });
+const check = (db, project, number, status, conclusion = null) => insert(db, 'ci_runs', { project, run_id: number, branch: `b${number}`, workflow: 'gates', status, conclusion, event: 'pull_request', sha: shaOf(number), fork: 0, created_at: new Date().toISOString(), duration_s: 5 });
+const url = (n, repoName = 'Example/Shop') => ({ published_pr: `https://github.com/${repoName}/pull/${n}` });
+// A process that lives until the end of the test, and the number of one that is gone.
+const worker = (t) => { const c = spawn('/bin/sleep', ['60'], { stdio: 'ignore' }); t.after(() => c.kill()); return c.pid; };
+const gonePid = () => spawnSync('/usr/bin/true').pid;
+const shopWithRemote = (dirs) => { const p = repo(dirs, 'Shop'); sh(p, 'git', 'remote', 'add', 'origin', 'https://github.com/example/shop.git'); return p; };
+
+test('HERMES-11 a board gives each stage: queued, building, committed, ci, merged', (t) => {
+  const dirs = machine(); const p = shopWithRemote(dirs); const b = board(hermes(dirs), 'shop'); const wt = { workspace_path: path.join(p, '.worktrees', 'one') };
+  for (const s of ['todo', 'ready', 'triage', 'scheduled']) b.card(`q-${s}`, s, wt);
+  b.card('parked', 'blocked', wt); b.card('gone', 'archived', wt);
+  b.card('build', 'running', { ...wt, started_at: b.t }); b.current('build', b.run('build', null, { started_at: b.t, worker_pid: worker(t), session: 's-build' }));
+  b.card('starting', 'running', wt); b.run('starting', null, { claim_expires: b.t + 600 }); // claimed, its process is not there yet
+  b.card('review', 'review', wt); b.run('review', 'review_requested', { metadata: url(1) });
+  b.card('reviewer', 'running', wt); b.run('reviewer', 'review_requested'); b.run('reviewer', null, { started_at: b.t, worker_pid: worker(t) });
+  b.card('again', 'running', wt); b.run('again', 'review_requested'); b.run('again', 'changes_requested'); b.run('again', null, { started_at: b.t, worker_pid: worker(t) });
+  b.card('ci', 'review', wt); b.run('ci', 'review_requested', { metadata: url(2, 'example/SHOP') });
+  b.card('cibranch', 'review', { ...wt, branch_name: 'b3' }); b.run('cibranch', 'review_requested');
+  b.card('merged', 'done', { ...wt, completed_at: b.t }); b.run('merged', 'review_requested'); b.run('merged', 'completed', { metadata: { review_outcome: 'approved', ...url(4) } });
+  b.card('other', 'review', wt); b.run('other', 'review_requested', { metadata: url(4, 'someone/else') }); // the number is of another repository
+  b.close();
+  const db0 = openDb(); for (const n of [1, 2, 3]) pull(db0, p, n); pull(db0, p, 4, MERGED()); check(db0, p, 1, 'completed', 'success'); check(db0, p, 2, 'in_progress'); check(db0, p, 3, 'queued'); db0.close();
+  const { db, errors } = run(); assert.deepEqual(errors, []); const shop = state(db).projects[0]; const c = cardsOf(shop.cards);
+  assert.deepEqual(facts(shop.cards, 'stage', 'stageIndex'), Object.fromEntries([['q-todo', 'queued', 0], ['q-ready', 'queued', 0], ['q-triage', 'queued', 0], ['q-scheduled', 'queued', 0], ['parked', 'queued', 0],
+    ['build', 'building', 1], ['starting', 'building', 1], ['again', 'building', 1], ['review', 'committed', 2], ['reviewer', 'committed', 2], ['other', 'committed', 2], ['ci', 'ci', 3], ['cibranch', 'ci', 3], ['merged', 'merged', 4]].map(([id, ...v]) => [id, v])));
+  assert.deepEqual(shop.cards.filter((v) => v.wait || v.lost), [], 'no wait and nothing stopped'); assert.deepEqual(openKeys(db), []);
+  assert.deepEqual([c.build.live, c.build.session, c.build.title, c.build.board, c.build.source, c.review.live, c.reviewer.live, c.merged.done], [true, 's-build', 'Title of build', 'shop', 'hermes', false, true, true]);
+  assert.deepEqual([c.ci.pr, c.ci.change.ci, c.other.pr, c.cibranch.pr], [2, 'running', null, 3]); assert.equal(shop.active, true);
+  // The checks end, then the pull request is merged: the card follows with no new read of the board.
+  const now = () => cardsOf(state(db).projects[0].cards).ci.stage;
+  check(db, p, 2, 'completed', 'success'); assert.equal(now(), 'committed'); pull(db, p, 2, MERGED()); assert.equal(now(), 'merged'); db.close();
+});
+
+test('HERMES-12 a board gives each wait; a card that a person parked is not a question', () => {
+  const dirs = machine(); const p = shopWithRemote(dirs); const b = board(hermes(dirs)); const wt = { workspace_path: p };
+  b.card('question', 'blocked', { ...wt, block_kind: 'needs_input' }); b.run('question', 'blocked');
+  b.card('untyped', 'blocked', wt); b.run('untyped', 'blocked');
+  b.card('loop', 'triage', { ...wt, block_kind: 'needs_input' }); b.run('loop', 'blocked');
+  b.card('access', 'blocked', { ...wt, block_kind: 'capability' }); b.run('access', 'blocked');
+  b.card('flaky', 'blocked', { ...wt, block_kind: 'transient' }); b.run('flaky', 'blocked');
+  b.card('gaveup', 'blocked', { ...wt, block_kind: 'needs_input' }); b.run('gaveup', 'blocked'); b.run('gaveup', 'crashed'); // the kind is left from an older block
+  b.card('reviewq', 'blocked', { ...wt, block_kind: 'needs_input' }); b.run('reviewq', 'review_requested'); b.run('reviewq', 'blocked');
+  b.card('parked', 'blocked', wt); // made as blocked: it waits for the word to start
+  b.card('parked2', 'blocked', wt); b.run('parked2', 'review_requested'); b.run('parked2', 'changes_requested');
+  b.card('answered', 'ready', { ...wt, block_kind: 'needs_input' }); b.run('answered', 'blocked'); // Hermes keeps the kind after the answer
+  const done = { ...wt, completed_at: b.t }; const ok = { review_outcome: 'approved' };
+  b.card('merge', 'done', done); b.run('merge', 'review_requested', { metadata: url(1) }); b.run('merge', 'completed');
+  b.card('mergemeta', 'done', done); b.run('mergemeta', 'completed', { metadata: { ...ok, ...url(2) } });
+  b.card('draft', 'done', done); b.run('draft', 'completed', { metadata: { ...ok, ...url(3) } });
+  b.card('closed', 'done', done); b.run('closed', 'completed', { metadata: { ...ok, ...url(4) } });
+  b.card('notyet', 'done', done); b.run('notyet', 'completed', { metadata: url(5) }); // done by its builder: the review is another card
+  b.card('noproject', 'blocked', { block_kind: 'needs_input' }); b.run('noproject', 'blocked'); b.close();
+  const db0 = openDb(); for (const n of [1, 2, 5]) pull(db0, p, n); pull(db0, p, 3, { draft: 1 }); pull(db0, p, 4, { state: 'CLOSED' }); db0.close();
+  const { db, errors } = run(); assert.deepEqual(errors, []); const st = state(db);
+  assert.deepEqual(facts(st.projects[0].cards, 'stage', 'wait'), { question: ['building', 'question'], untyped: ['building', 'question'], loop: ['building', 'question'], access: ['building', 'capability'], flaky: ['building', 'transient'],
+    gaveup: ['building', 'gave_up'], reviewq: ['committed', 'question'], parked: ['queued', null], parked2: ['queued', null], answered: ['queued', null], merge: ['committed', 'merge'], mergemeta: ['committed', 'merge'], draft: ['committed', null], closed: ['committed', null], notyet: ['committed', null] });
+  assert.deepEqual(st.noProject.cards.map((v) => [v.id, v.wait]), [['noproject', 'question']]);
+  assert.deepEqual(openKeys(db).sort(), [...['access', 'flaky', 'gaveup', 'loop', 'noproject', 'question', 'reviewq', 'untyped'].map((id) => `blocked:hermes-default-${id} blocking`), ...['merge', 'mergemeta'].map((id) => `waiting-merge:hermes-default-${id} blocking`)]);
+  assert.deepEqual(st.findings.filter((f) => /merge$/.test(f.title)).map((f) => f.priority), [2, 2]); assert.equal(st.findings.find((f) => /noproject/.test(f.title)).project, 'global');
+  // The merge ends the wait and its finding; with the switch off the cards go.
+  for (const n of [1, 2]) pull(db, p, n, MERGED()); db.close();
+  const r = run(); assert.ok(!openKeys(r.db).some((k) => k.startsWith('waiting-merge'))); assert.equal(cardsOf(state(r.db).projects[0].cards).merge.stage, 'merged'); r.db.close();
+  scan({ ci: false }); const off = openDb(); assert.equal(off.prepare('select count(*) n from hermes_cards').get().n, 0); assert.deepEqual(openKeys(off), []); off.close();
+});
+
+test('HERMES-13 an approved card with no pull request waits while its branch has work that is not merged', () => {
+  const dirs = machine(); const p = shopWithRemote(dirs); const b = board(hermes(dirs));
+  const commit = (name) => { sh(p, 'git', 'switch', '-q', '-c', name, 'main'); write(path.join(p, `${name}.txt`), name); sh(p, 'git', 'add', '-A'); sh(p, 'git', 'commit', '-q', '-m', name); sh(p, 'git', 'switch', '-q', 'main'); };
+  for (const n of ['local', 'squashed', 'in']) commit(n); sh(p, 'git', 'merge', '-q', '--no-ff', '-m', 'merge', 'in'); sh(p, 'git', 'branch', 'nothing');
+  const head = sh(p, 'git', 'rev-parse', 'squashed').trim(); const ok = { review_outcome: 'approved', published_pr: null };
+  for (const n of ['local', 'squashed', 'in', 'deleted']) { b.card(n, 'done', { workspace_path: p, branch_name: n, completed_at: b.t }); b.run(n, 'completed', { metadata: { ...ok, head: n === 'squashed' ? head : null } }); }
+  b.card('nothing', 'done', { workspace_path: p, branch_name: 'nothing', created_at: b.t + 60, completed_at: b.t + 90 }); b.run('nothing', 'completed', { metadata: ok }); b.close();
+  const db0 = openDb(); pull(db0, p, 9, { branch: 'public-name', sha: head, ...MERGED() }); db0.close();
+  const { db, errors } = run(); assert.deepEqual(errors, []);
+  assert.deepEqual(facts(state(db).projects[0].cards, 'stage', 'wait', 'pr'), { local: ['committed', 'merge', null], squashed: ['merged', null, 9], in: ['committed', null, null], deleted: ['committed', null, null], nothing: ['committed', null, null] }); db.close();
+});
+
+test('HERMES-14 a card whose process is gone is "stopped without a word", not building', (t) => {
+  const dirs = machine(); const p = repo(dirs, 'Shop'); const b = board(hermes(dirs)); const wt = { workspace_path: p };
+  const start = (id, over) => { b.card(id, 'running', wt); b.current(id, b.run(id, null, over)); };
+  start('alive', { started_at: b.t, worker_pid: worker(t) });
+  start('dead', { started_at: b.t - 60, worker_pid: gonePid() });
+  start('reused', { started_at: b.t - 7200, worker_pid: worker(t) }); // the number belongs to a process that started two hours later
+  start('never', { started_at: b.t - 3600, claim_expires: b.t - 60 }); // no process came before the end of the claim
+  b.card('reviewer', 'running', wt); b.run('reviewer', 'review_requested'); b.run('reviewer', null, { started_at: b.t - 60, worker_pid: gonePid() }); b.close();
+  const { db, errors } = run(); assert.deepEqual(errors, []);
+  assert.deepEqual(facts(state(db).projects[0].cards, 'stage', 'stageIndex', 'lost', 'live'), { alive: ['building', 1, false, true], dead: ['stopped', 1, true, false], reused: ['stopped', 1, true, false], never: ['stopped', 1, true, false], reviewer: ['stopped', 2, true, false] });
+  assert.deepEqual(openKeys(db), ['dead', 'never', 'reused', 'reviewer'].map((id) => `lost:hermes-default-${id} cleanup`));
+  assert.match(db.prepare("select title from findings where key like '%hermes-default-dead'").get().title, /stopped without a word/); db.close();
+});
+
+test('HERMES-15 the end of a run comes from the board while its session has no end yet; the sources with no person are headless', () => {
+  const dirs = machine(); const p = repo(dirs, 'Shop'); const x = hermes(dirs); const t = nowS(); const d = x.open('builder');
+  d.session(chat('k-done', { source: 'kanban', cwd: p })); d.call('k-done', t - 20, ['a', 'terminal']);
+  for (const s of ['tool', 'webhook', 'push']) d.session(chat(`a-${s}`, { source: s, cwd: p })); d.close();
+  const b = board(x, 'shop'); b.card('c', 'done', { workspace_path: p, completed_at: b.t }); b.run('c', 'completed', { ended_at: b.t - 5, session: 'k-done' });
+  b.card('m', 'done', { workspace_path: p, completed_at: b.t }); b.run('m', 'completed', { metadata: { worker_session_id: 'k-other' } });
+  let r = run(); assert.deepEqual(r.errors, []); let shop = state(r.db).projects[0]; const ended = shop.headless.find((s) => s.id === 'k-done');
+  assert.deepEqual([ended.live, ended.endedAt, ended.runningTool], [false, iso(b.t - 5), null]); assert.deepEqual(facts(shop.cards, 'session'), { c: ['k-done'], m: ['k-other'] });
+  assert.deepEqual(shop.sessions, []); assert.deepEqual(shop.headless.map((s) => s.where).sort(), ['kanban', 'push', 'tool', 'webhook']); r.db.close();
+  // A board that is locked keeps its cards, and the run keeps its end.
+  b.h.exec('pragma journal_mode = delete; begin exclusive'); r = run(); assert.deepEqual(r.errors, ['hermes board shop: the database is locked']); shop = state(r.db).projects[0];
+  assert.equal(shop.cards.length, 2); assert.equal(shop.headless.find((s) => s.id === 'k-done').live, false); r.db.close(); b.h.exec('commit'); b.close();
+  // A board that goes takes its cards with it.
+  fs.rmSync(path.join(x.root, 'kanban'), { recursive: true }); r = run(); assert.deepEqual([r.errors, r.db.prepare('select count(*) n from hermes_cards').get().n], [[], 0]); r.db.close();
+});
+
+test('HERMES-16 the boards: an archived one is not read, a missing column is one finding, broken data is no error, and nothing is written', () => {
+  const dirs = machine(); const p = repo(dirs, 'Shop'); const x = hermes(dirs);
+  for (const slug of ['_archived', '_archived/shop-1']) { const a = board(x, slug); a.card('old', 'ready'); a.close(); }
+  const one = board(x); one.card('same', 'ready', { workspace_path: p }); one.close();
+  const two = board(x, 'two'); two.card('same', 'review', { workspace_path: p }); two.card('bad id', 'ready'); two.card('odd', 'something-new', { title: null });
+  two.card('badjson', 'blocked', { block_kind: 'two words' }); two.run('badjson', 'blocked'); two.h.exec("update task_runs set metadata = '{half'; insert into task_events (task_id, run_id, kind, payload) values ('badjson', 1, 'owner_admitted', '{half')"); two.close();
+  const before = snapshot(x.root); let r = run(); assert.deepEqual(r.errors, []); assert.deepEqual(snapshot(x.root), before);
+  assert.deepEqual(plain(r.db.prepare('select board, id, stage, wait from hermes_cards order by board, id').all()), [{ board: 'default', id: 'same', stage: 'queued', wait: null }, { board: 'two', id: 'badjson', stage: 'building', wait: 'question' }, { board: 'two', id: 'odd', stage: 'queued', wait: null }, { board: 'two', id: 'same', stage: 'committed', wait: null }]); r.db.close();
+  for (const without of ['tasks.block_kind', 'tasks.workspace_path', 'tasks.completed_at', 'tasks.title', 'task_runs.outcome', 'task_runs.metadata', 'task_runs.task_id', 'task_runs.worker_pid', 'task_events.payload']) {
+    const b = board(hermes(machine()), null, { without: [without] }); b.card('c', 'blocked'); b.run('c', 'blocked', { session: 's' }); b.card('r', 'running'); b.run('r', null); b.card('d', 'done', { completed_at: b.t }); b.close();
+    r = run(); assert.deepEqual(r.errors, [], without); assert.equal(r.db.prepare('select count(*) n from hermes_cards').get().n, 3, without);
+    assert.ok(r.db.prepare("select evidence from findings where key = 'global|hermes-columns' and closed_at is null").get().evidence.includes(without)); assert.ok(state(r.db)); r.db.close();
+  }
+  const z = hermes(machine()); fs.writeFileSync(path.join(z.root, 'kanban.db'), 'not a database, but long enough for a header'); r = run(); assert.deepEqual(r.errors, ['hermes board default: the database cannot be read']); r.db.close();
+});
+
+// The recorder gets the JSON that Hermes gives to a shell hook: the kind and the prompt are in "extra".
+const record = (dirs, event, over = {}, extra = {}) => execFileSync(path.join(REPO, 'hooks', 'hermes-wait.sh'), { encoding: 'utf8', env: { ...process.env, CONTROL_DATA_DIR: dirs.data },
+  input: JSON.stringify({ hook_event_name: event, tool_name: null, tool_input: null, session_id: 'chat', cwd: '/x', profile: 'default', extra: { kind: 'approval', request_id: 'r', prompt: SECRET, platform: 'cli', ...extra }, ...over }) });
+
+test('HERMES-17 the recorder writes the event, the kind, the session and the time, and never the prompt', () => {
+  const dirs = machine(); const file = path.join(dirs.data, 'hermes-waits.jsonl');
+  assert.equal(record(dirs, 'on_human_input_request'), '', 'Hermes reads the output of a hook: there is none');
+  record(dirs, 'on_human_input_resolved', {}, { outcome: SECRET });
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); assert.deepEqual(lines.map(({ at, ...l }) => l), [{ event: 'request', kind: 'approval', session_id: 'chat' }, { event: 'resolved', kind: 'approval', session_id: 'chat' }]);
+  assert.ok(lines.every((l) => Math.abs(Date.parse(l.at) - Date.now()) < 60000)); assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // A field that is not one word, no session, another event, and no JSON: no line, and no error for Hermes.
+  for (const session_id of [`a ${SECRET}`, `chat\n${SECRET}`, 'chat\n', '', null, 5]) record(dirs, 'on_human_input_request', { session_id });
+  for (const kind of [`approval\n${SECRET}`, `about ${SECRET}`, null]) record(dirs, 'on_human_input_request', {}, { kind });
+  record(dirs, 'post_tool_call'); record(dirs, 'on_human_input_request', { extra: null });
+  execFileSync(path.join(REPO, 'hooks', 'hermes-wait.sh'), { input: SECRET, env: { ...process.env, CONTROL_DATA_DIR: dirs.data } });
+  assert.equal(fs.readFileSync(file, 'utf8').trim().split('\n').length, 2); assert.ok(!fs.readFileSync(file, 'utf8').includes(SECRET));
+});
+
+test('HERMES-18 a chat that waits for a person is seen, until the answer, its end, a later sign of life or 12 hours', () => {
+  const dirs = machine(); const p = repo(dirs, 'Shop'); const x = hermes(dirs); const t = nowS(); const d = x.open(); const file = path.join(dirs.data, 'hermes-waits.jsonl');
+  const wait = (event, session_id, minutes, kind = 'approval') => fs.appendFileSync(file, `${JSON.stringify({ at: iso(t - minutes * MIN), event, kind, session_id })}\n`);
+  d.session(chat('chat', { source: 'telegram', started_at: t - 180 * MIN })); d.message({ session_id: 'chat', role: 'assistant', timestamp: t - 120 * MIN }); wait('request', 'chat', 119, 'clarify');
+  d.session(chat('top', { cwd: p })); d.session(chat('sub', { source: 'subagent', parent_session_id: 'top' })); d.call('top', t - 50, ['a', 'delegate_task']); record(dirs, 'on_human_input_request', { session_id: 'sub' });
+  d.session(chat('ended', { ended_at: t - 5 })); wait('request', 'ended', 1);
+  d.session(chat('moved', { started_at: t - 15 * MIN })); d.message({ session_id: 'moved', role: 'user', timestamp: t - 60 }); wait('request', 'moved', 10);
+  d.session(chat('old', { started_at: t - 13 * 60 * MIN })); wait('request', 'old', 13 * 60);
+  d.session(chat('twice')); wait('request', 'twice', 0); wait('request', 'twice', 0); wait('resolved', 'twice', 0); wait('request', 'unknown', 1);
+  fs.appendFileSync(file, `{half\n${JSON.stringify({ at: 'x', event: 'request', kind: 'approval', session_id: 'moved' })}\n${JSON.stringify({ at: iso(t), event: 'request', kind: `k ${SECRET}`, session_id: 'moved', prompt: SECRET })}\nnull\n`);
+  let r = run(); assert.deepEqual(r.errors, []); const waits = (db) => db.prepare('select id, waiting from sessions where waiting is not null order by id').all().map((s) => `${s.id} ${s.waiting}`);
+  assert.deepEqual(waits(r.db), ['chat clarify', 'top approval', 'twice approval']); const st = state(r.db);
+  assert.deepEqual(st.noProject.sessions.filter((s) => s.waiting).map((s) => s.id).sort(), ['chat', 'twice'], 'a chat that waits stays on the page after 10 minutes'); assert.equal(st.projects[0].sessions[0].waiting, 'approval');
+  assert.deepEqual(r.db.prepare("select key, severity, title from findings where key like '%|waiting:%' and closed_at is null order by key").all().map((f) => [f.key.replace(p, 'Shop'), f.severity, f.title]),
+    [['Shop|waiting:top', 'blocking', 'A Hermes session waits for an approval'], ['global|waiting:chat', 'blocking', 'A Hermes session waits for your answer'], ['global|waiting:twice', 'blocking', 'A Hermes session waits for an approval']]);
+  assert.ok(!fs.existsSync(file) && !fs.existsSync(`${file}.ingest`), 'the lines are in the store'); assert.ok(!dump(r.db).includes(SECRET)); r.db.close();
+  r = run(); assert.deepEqual(waits(r.db), ['chat clarify', 'top approval', 'twice approval'], 'the next scan keeps them'); r.db.close();
+  record(dirs, 'on_human_input_resolved', { session_id: 'sub' }); wait('resolved', 'twice', 0); wait('resolved', 'chat', 0, 'clarify'); r = run(); assert.deepEqual(waits(r.db), []);
+  assert.equal(r.db.prepare("select count(*) n from findings where key like '%|waiting:%' and closed_at is null").get().n, 0); r.db.close(); d.close();
+  record(dirs, 'on_human_input_request'); scan({ ci: false }); const off = openDb(); assert.deepEqual([off.prepare('select count(*) n from hermes_waits').get().n, fs.existsSync(file)], [0, false], 'with the switch off, the lines go'); off.close();
 });
