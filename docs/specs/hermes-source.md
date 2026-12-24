@@ -72,13 +72,13 @@ Not read for Hermes: `compactions`, `tool_counts` and `files_edited` keep their 
 The page in `web/` draws a chat of Hermes as a main session, and the findings of sections 9 and 10. It does not draw `headless`, `cards` and `noProject` yet.
 
 ## 9. Cards, stages and waits: as built (`src/hermes.mjs`)
-**What it reads.** `~/.hermes/kanban.db` (the board `default`) and `~/.hermes/kanban/boards/<name>/kanban.db`; a folder that starts with `_` or `.` (`_archived`) is not read. `COLUMNS` names the columns of `tasks`, `task_runs` and `task_events`. From the metadata of a run SQLite takes four fields: `published_pr`, `head`, `review_outcome` and `worker_session_id`; from the event `owner_admitted` the session id. The commit (`head`) and the branch find the pull request and are not kept.
+**What it reads.** `~/.hermes/kanban.db` (the board `default`) and `~/.hermes/kanban/boards/<name>/kanban.db`; a folder that starts with `_` or `.` (`_archived`) is not read. `COLUMNS` names the columns of `tasks`, `task_runs` and `task_events`. From the metadata of a run SQLite takes four fields: `published_pr`, `head`, `review_outcome` and `worker_session_id`; from the event `owner_admitted` the session id. For a card in `blocked` or `triage` it also reads the kind and the run number of the newest event that stopped it or set it free, and whether that event is only a later label (`classified_in_place`); never the reason. The commit (`head`) and the branch find the pull request and are not kept.
 
 **What it keeps**, in `hermes_cards`: the board, the card id, the title (200 characters), the project (from the folder of the card, by the rule of section 8), the stage on the board, running, lost, done and approved (yes or no), the kind of the wait, the pull request number, the session id of the last run, and three times. A card that is done leaves after 14 days, an archived one at once.
 
 | Stage | When |
 |---|---|
-| `queued` | `todo`, `ready`, `scheduled`, `triage`; or `blocked` with no run that ended in a block or a failure (a card that a person parked: no wait) |
+| `queued` | `todo`, `ready`, `scheduled`, `triage`; or `blocked` by a person, not by a run (a parked card: no wait, also when an older run asked or failed) |
 | `building` | `running`, and its process is there |
 | `committed` | In review, also while the reviewer runs; and done, but not merged |
 | `ci` | A check of its open pull request runs, on the head commit and not from a fork |
@@ -91,10 +91,12 @@ The page in `web/` draws a chat of Hermes as a main session, and the findings of
 
 | Wait | When |
 |---|---|
-| `question` | Blocked by a run with a question (`needs_input`, or no kind); also in `triage` after the same question again |
-| `capability`, `transient` | Blocked by a run with this kind |
-| `gave_up` | Blocked by Hermes after runs that failed |
+| `question` | The newest block came from a run of a worker, with a question (`needs_input`, or no kind); also in `triage` after the same question again |
+| `capability`, `transient` | The same, with this kind |
+| `gave_up` | The newest stop came from Hermes, after runs that failed |
 | `merge` | Done and approved, and its pull request is open and not held (a draft, or "not for merge" in its title). With no pull request: its branch has a commit from after the start of the card that is not merged |
+
+*Parked or asked.* When a person blocks a card that does not run, Hermes writes a `blocked` event with no run, or, with a reason, with a run that ends in the second in which it starts. Both are no wait. The process number does not help: Hermes clears it for each run that ended. One limit: when a person blocks a card while its worker runs, the board looks the same as a question of the worker, and the card shows `question`. On a board whose events cannot be read, the last run decides.
 
 A card that waits stays where it stood: `committed` if its last hand-over was a request for a review, else `building`.
 

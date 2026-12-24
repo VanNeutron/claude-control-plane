@@ -22,7 +22,7 @@ const COLUMNS = {
   messages: ['id', 'session_id', 'role', 'timestamp', 'active', 'tool_calls', 'tool_call_id'],
   tasks: ['id', 'title', 'status', 'block_kind', 'current_run_id', 'workspace_path', 'branch_name', 'created_at', 'started_at', 'completed_at'],
   task_runs: ['id', 'task_id', 'outcome', 'started_at', 'ended_at', 'worker_pid', 'claim_expires', 'metadata'], // four fields of metadata: see readCards
-  task_events: ['run_id', 'kind', 'payload'], // the session id of one kind of event
+  task_events: ['id', 'task_id', 'run_id', 'kind', 'payload'], // two fields of payload: the session id of one kind of event, and the mark of a late label
 };
 const word = (v, form = NAME) => (typeof v === 'string' && form.test(v) ? v : null);
 const count = (v) => (Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
@@ -151,16 +151,29 @@ function readCards(h, missing) {
   const runs = !has.task_runs('id', 'task_id') ? [] : h.prepare(`select ${plainColumns(has.task_runs, 'task_runs', ['metadata'])}, ${['published_pr', 'head', 'review_outcome', 'worker_session_id'].map(meta).join(', ')} from task_runs order by id`).all();
   const sessions = new Map(!has.task_events('run_id', 'kind', 'payload') ? [] : h.prepare(`select run_id, ${field(has.task_events, 'payload', '$.session_id', 'session')} from task_events where kind = 'owner_admitted'`).all().map((e) => [e.run_id, word(e.session)]));
   for (const r of runs) r.session = sessions.get(r.id) || word(r.worker_session_id);
+  // The newest event that stopped a card or set it free. A label that a person puts on a card that Hermes stopped is also
+  // a "blocked" event, but it stops nothing. A board without these columns gives undefined: see waitOf.
+  const newest = has.task_events('id', 'task_id', 'run_id', 'kind') && h.prepare(`select kind, run_id from (select id, kind, run_id, ${field(has.task_events, 'payload', '$.classified_in_place', 'label')} from task_events
+    where task_id = ? and kind in (${[...STOPS, ...FREES].map((k) => `'${k}'`).join(', ')})) where not (kind = 'blocked' and label is not null) order by id desc limit 1`);
+  for (const c of cards) if (newest && ['blocked', 'triage'].includes(c.status)) c.stop = newest.get(c.id) || null;
   return { cards, runs };
 }
 
+const STOPS = ['blocked', 'block_loop_detected', 'gave_up']; const FREES = ['unblocked', 'promoted', 'promoted_manual', 'specified', 'status', 'claimed'];
 const FAILED = ['crashed', 'timed_out', 'gave_up', 'spawn_failed', 'stale', 'reclaimed'];
-// Why a card stands still until a person acts, as one word, or null. A card that was made as blocked, or that a person
-// parked, has no run that ended in a block or a failure: it waits for its turn, and that is no question.
-function waitOf(card, last) {
-  if (card.status !== 'blocked' && card.status !== 'triage') return null;
-  if (last?.outcome === 'blocked') return ['capability', 'transient'].includes(card.block_kind) ? card.block_kind : 'question'; // also "triage": Hermes moves a card there that asks again and again
-  return card.status === 'blocked' && FAILED.includes(last?.outcome) ? 'gave_up' : null;
+// A person can park a card that does not run. With a reason, Hermes writes a run that never happened: it ends in the second
+// in which it starts. (An empty process number says nothing: Hermes also takes it out of each run that ended.)
+const happened = (r) => Boolean(r) && !(Number.isFinite(r.started_at) && r.started_at === r.ended_at);
+// Why a card stands still until a person acts, as one word, or null. It is a wait only when a run of a worker stopped the
+// card, or Hermes did after failed runs. A card that was made as blocked, or that a person parked, waits for its turn,
+// also when an older run asked something: that is no question.
+function waitOf(card, runs) {
+  const triage = card.status === 'triage'; if (card.status !== 'blocked' && !triage) return null;
+  const last = runs.at(-1); const { stop } = card; let asked; let failed;
+  if (stop === undefined) { asked = last?.outcome === 'blocked' && happened(last); failed = FAILED.includes(last?.outcome); } // no events to read: the last run decides
+  else { asked = stop?.kind === (triage ? 'block_loop_detected' : 'blocked') && happened(runs.find((r) => r.id === stop.run_id)); failed = stop?.kind === 'gave_up'; }
+  if (asked) return ['capability', 'transient'].includes(card.block_kind) ? card.block_kind : 'question'; // also "triage": Hermes moves a card there that asks again and again
+  return failed && !triage ? 'gave_up' : null;
 }
 
 const repoOf = (remote) => /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(remote || '')?.[1].toLowerCase();
@@ -182,7 +195,7 @@ function cardRow(db, board, card, runs, procs, worktreeMap, now) {
   const last = runs.at(-1); const [root, project] = placeOf(card.workspace_path, worktreeMap);
   // The last word between the builder and the reviewer. After "review_requested" the next run is the one of the reviewer.
   const inReview = runs.findLast((r) => ['review_requested', 'changes_requested'].includes(r.outcome))?.outcome === 'review_requested';
-  const running = card.status === 'running'; const done = card.status === 'done'; const wait = waitOf(card, last);
+  const running = card.status === 'running'; const done = card.status === 'done'; const wait = waitOf(card, runs);
   const lost = running && isGone(runs.find((r) => r.id === card.current_run_id) || (last && !last.ended_at ? last : null), procs, now);
   const stage = done || card.status === 'review' ? 'committed' : running || wait ? (inReview ? 'committed' : 'building') : 'queued';
   const approved = done && (last?.review_outcome === 'approved' || inReview);

@@ -223,7 +223,14 @@ function board(x, slug = null, { without = [] } = {}) {
     return id;
   };
   const card = (id, status, over = {}) => add('tasks', { id, title: `Title of ${id}`, status, created_at: t - 3600, ...over });
-  return { h, t, card, run, current: (id, runId) => h.prepare('update tasks set current_run_id = ? where id = ?').run(runId, id), close: () => h.close() };
+  const event = (task_id, kind, run_id = null, payload = null) => add('task_events', { task_id, run_id, kind, payload: payload && JSON.stringify(payload) });
+  // A block as block_task of Hermes writes it. By a worker: its run ends, and the event names it. By a person, on a card
+  // that does not run: with a reason a run of no length that never happened, without one no run at all.
+  const asked = (id, kind = 'blocked') => event(id, kind, run(id, 'blocked'), { reason: 'x', kind: null });
+  const park = (id, reason, kind = 'blocked') => event(id, kind, reason ? run(id, 'blocked', { started_at: t - 100, ended_at: t - 100 }) : null, { reason, kind: null });
+  // Hermes stops a card after failed runs: a crash has its own run and event, and "gave_up" comes with no run.
+  const gaveUp = (id) => { event(id, 'crashed', run(id, 'crashed')); event(id, 'gave_up', null, { failures: 2 }); };
+  return { h, t, card, run, event, asked, park, gaveUp, current: (id, runId) => h.prepare('update tasks set current_run_id = ? where id = ?').run(runId, id), close: () => h.close() };
 }
 const cardsOf = (list) => Object.fromEntries(list.map((c) => [c.id, c]));
 const facts = (list, ...fields) => Object.fromEntries(list.map((c) => [c.id, fields.map((f) => c[f])]));
@@ -267,29 +274,41 @@ test('HERMES-11 a board gives each stage: queued, building, committed, ci, merge
 
 test('HERMES-12 a board gives each wait; a card that a person parked is not a question', () => {
   const dirs = machine(); const p = shopWithRemote(dirs); const b = board(hermes(dirs)); const wt = { workspace_path: p };
-  b.card('question', 'blocked', { ...wt, block_kind: 'needs_input' }); b.run('question', 'blocked');
-  b.card('untyped', 'blocked', wt); b.run('untyped', 'blocked');
-  b.card('loop', 'triage', { ...wt, block_kind: 'needs_input' }); b.run('loop', 'blocked');
-  b.card('access', 'blocked', { ...wt, block_kind: 'capability' }); b.run('access', 'blocked');
-  b.card('flaky', 'blocked', { ...wt, block_kind: 'transient' }); b.run('flaky', 'blocked');
-  b.card('gaveup', 'blocked', { ...wt, block_kind: 'needs_input' }); b.run('gaveup', 'blocked'); b.run('gaveup', 'crashed'); // the kind is left from an older block
-  b.card('reviewq', 'blocked', { ...wt, block_kind: 'needs_input' }); b.run('reviewq', 'review_requested'); b.run('reviewq', 'blocked');
-  b.card('parked', 'blocked', wt); // made as blocked: it waits for the word to start
-  b.card('parked2', 'blocked', wt); b.run('parked2', 'review_requested'); b.run('parked2', 'changes_requested');
-  b.card('answered', 'ready', { ...wt, block_kind: 'needs_input' }); b.run('answered', 'blocked'); // Hermes keeps the kind after the answer
+  const ask = { ...wt, block_kind: 'needs_input' };
+  b.card('question', 'blocked', ask); b.asked('question');
+  b.card('untyped', 'blocked', wt); b.asked('untyped');
+  b.card('loop', 'triage', ask); b.asked('loop'); b.event('loop', 'unblocked'); b.asked('loop', 'block_loop_detected');
+  b.card('access', 'blocked', { ...wt, block_kind: 'capability' }); b.asked('access');
+  b.card('flaky', 'blocked', { ...wt, block_kind: 'transient' }); b.asked('flaky');
+  b.card('gaveup', 'blocked', ask); b.asked('gaveup'); b.event('gaveup', 'unblocked'); b.gaveUp('gaveup'); // the kind is left from an older block
+  b.card('nospawn', 'blocked', wt); b.event('nospawn', 'gave_up', b.run('nospawn', 'gave_up', { started_at: b.t - 9, ended_at: b.t - 9 })); // no process came: the run has no length, and Hermes did stop
+  b.card('labelled', 'blocked', ask); b.gaveUp('labelled'); b.event('labelled', 'blocked', null, { kind: 'needs_input', classified_in_place: true }); // a kind that came later does not park the card
+  b.card('reviewq', 'blocked', ask); b.run('reviewq', 'review_requested'); b.asked('reviewq');
+  // Parked by a person: no wait, also after a run that asked or failed.
+  b.card('parked', 'blocked', wt); b.event('parked', 'blocked', null, { reason: 'initial_status' }); // made as blocked: it waits for the word to start
+  b.card('parked2', 'blocked', wt); b.run('parked2', 'review_requested'); b.run('parked2', 'changes_requested'); b.park('parked2');
+  b.card('p-reason', 'blocked', wt); b.park('p-reason', 'not before Monday');
+  b.card('p-answered', 'blocked', wt); b.asked('p-answered'); b.event('p-answered', 'unblocked'); b.park('p-answered');
+  b.card('p-reclaimed', 'blocked', wt); b.event('p-reclaimed', 'reclaimed', b.run('p-reclaimed', 'reclaimed')); b.park('p-reclaimed');
+  b.card('p-gaveup', 'blocked', wt); b.gaveUp('p-gaveup'); b.event('p-gaveup', 'unblocked'); b.park('p-gaveup', 'later');
+  b.card('p-twice', 'triage', wt); b.park('p-twice', 'later'); b.event('p-twice', 'unblocked'); b.park('p-twice', 'later', 'block_loop_detected');
+  b.card('p-twice2', 'triage', wt); b.asked('p-twice2'); b.event('p-twice2', 'unblocked'); b.park('p-twice2', null, 'block_loop_detected');
+  b.card('p-dragged', 'triage', wt); b.asked('p-dragged', 'block_loop_detected'); b.event('p-dragged', 'specified'); b.event('p-dragged', 'status'); // it left triage, and a person moved it back
+  b.card('answered', 'ready', ask); b.asked('answered'); b.event('answered', 'unblocked'); // Hermes keeps the kind after the answer
   const done = { ...wt, completed_at: b.t }; const ok = { review_outcome: 'approved' };
   b.card('merge', 'done', done); b.run('merge', 'review_requested', { metadata: url(1) }); b.run('merge', 'completed');
   b.card('mergemeta', 'done', done); b.run('mergemeta', 'completed', { metadata: { ...ok, ...url(2) } });
   b.card('draft', 'done', done); b.run('draft', 'completed', { metadata: { ...ok, ...url(3) } });
   b.card('closed', 'done', done); b.run('closed', 'completed', { metadata: { ...ok, ...url(4) } });
   b.card('notyet', 'done', done); b.run('notyet', 'completed', { metadata: url(5) }); // done by its builder: the review is another card
-  b.card('noproject', 'blocked', { block_kind: 'needs_input' }); b.run('noproject', 'blocked'); b.close();
+  b.card('noproject', 'blocked', { block_kind: 'needs_input' }); b.asked('noproject'); b.close();
   const db0 = openDb(); for (const n of [1, 2, 5]) pull(db0, p, n); pull(db0, p, 3, { draft: 1 }); pull(db0, p, 4, { state: 'CLOSED' }); db0.close();
   const { db, errors } = run(); assert.deepEqual(errors, []); const st = state(db);
   assert.deepEqual(facts(st.projects[0].cards, 'stage', 'wait'), { question: ['building', 'question'], untyped: ['building', 'question'], loop: ['building', 'question'], access: ['building', 'capability'], flaky: ['building', 'transient'],
-    gaveup: ['building', 'gave_up'], reviewq: ['committed', 'question'], parked: ['queued', null], parked2: ['queued', null], answered: ['queued', null], merge: ['committed', 'merge'], mergemeta: ['committed', 'merge'], draft: ['committed', null], closed: ['committed', null], notyet: ['committed', null] });
+    gaveup: ['building', 'gave_up'], nospawn: ['building', 'gave_up'], labelled: ['building', 'gave_up'], reviewq: ['committed', 'question'],
+    ...Object.fromEntries(['parked', 'parked2', 'p-reason', 'p-answered', 'p-reclaimed', 'p-gaveup', 'p-twice', 'p-twice2', 'p-dragged'].map((id) => [id, ['queued', null]])), answered: ['queued', null], merge: ['committed', 'merge'], mergemeta: ['committed', 'merge'], draft: ['committed', null], closed: ['committed', null], notyet: ['committed', null] });
   assert.deepEqual(st.noProject.cards.map((v) => [v.id, v.wait]), [['noproject', 'question']]);
-  assert.deepEqual(openKeys(db).sort(), [...['access', 'flaky', 'gaveup', 'loop', 'noproject', 'question', 'reviewq', 'untyped'].map((id) => `blocked:hermes-default-${id} blocking`), ...['merge', 'mergemeta'].map((id) => `waiting-merge:hermes-default-${id} blocking`)]);
+  assert.deepEqual(openKeys(db).sort(), [...['access', 'flaky', 'gaveup', 'labelled', 'loop', 'noproject', 'nospawn', 'question', 'reviewq', 'untyped'].map((id) => `blocked:hermes-default-${id} blocking`), ...['merge', 'mergemeta'].map((id) => `waiting-merge:hermes-default-${id} blocking`)]);
   assert.deepEqual(st.findings.filter((f) => /merge$/.test(f.title)).map((f) => f.priority), [2, 2]); assert.equal(st.findings.find((f) => /noproject/.test(f.title)).project, 'global');
   // The merge ends the wait and its finding; with the switch off the cards go.
   for (const n of [1, 2]) pull(db, p, n, MERGED()); db.close();
@@ -344,12 +363,13 @@ test('HERMES-16 the boards: an archived one is not read, a missing column is one
   for (const slug of ['_archived', '_archived/shop-1']) { const a = board(x, slug); a.card('old', 'ready'); a.close(); }
   const one = board(x); one.card('same', 'ready', { workspace_path: p }); one.close();
   const two = board(x, 'two'); two.card('same', 'review', { workspace_path: p }); two.card('bad id', 'ready'); two.card('odd', 'something-new', { title: null });
-  two.card('badjson', 'blocked', { block_kind: 'two words' }); two.run('badjson', 'blocked'); two.h.exec("update task_runs set metadata = '{half'; insert into task_events (task_id, run_id, kind, payload) values ('badjson', 1, 'owner_admitted', '{half')"); two.close();
+  two.card('badjson', 'blocked', { block_kind: 'two words' }); two.run('badjson', 'blocked'); two.h.exec("update task_runs set metadata = '{half'; insert into task_events (task_id, run_id, kind, payload) values ('badjson', 1, 'owner_admitted', '{half'), ('badjson', 1, 'blocked', '{half')"); two.close();
   const before = snapshot(x.root); let r = run(); assert.deepEqual(r.errors, []); assert.deepEqual(snapshot(x.root), before);
   assert.deepEqual(plain(r.db.prepare('select board, id, stage, wait from hermes_cards order by board, id').all()), [{ board: 'default', id: 'same', stage: 'queued', wait: null }, { board: 'two', id: 'badjson', stage: 'building', wait: 'question' }, { board: 'two', id: 'odd', stage: 'queued', wait: null }, { board: 'two', id: 'same', stage: 'committed', wait: null }]); r.db.close();
-  for (const without of ['tasks.block_kind', 'tasks.workspace_path', 'tasks.completed_at', 'tasks.title', 'task_runs.outcome', 'task_runs.metadata', 'task_runs.task_id', 'task_runs.worker_pid', 'task_events.payload']) {
-    const b = board(hermes(machine()), null, { without: [without] }); b.card('c', 'blocked'); b.run('c', 'blocked', { session: 's' }); b.card('r', 'running'); b.run('r', null); b.card('d', 'done', { completed_at: b.t }); b.close();
-    r = run(); assert.deepEqual(r.errors, [], without); assert.equal(r.db.prepare('select count(*) n from hermes_cards').get().n, 3, without);
+  for (const without of ['tasks.block_kind', 'tasks.workspace_path', 'tasks.completed_at', 'tasks.title', 'task_runs.outcome', 'task_runs.metadata', 'task_runs.task_id', 'task_runs.worker_pid', 'task_events.payload', 'task_events.id', 'task_events.task_id']) {
+    const b = board(hermes(machine()), null, { without: [without] }); b.card('c', 'blocked'); b.event('c', 'blocked', b.run('c', 'blocked', { session: 's' })); b.card('p', 'blocked'); b.park('p', 'later'); b.card('r', 'running'); b.run('r', null); b.card('d', 'done', { completed_at: b.t }); b.close();
+    r = run(); assert.deepEqual(r.errors, [], without); assert.equal(r.db.prepare('select count(*) n from hermes_cards').get().n, 4, without);
+    if (!/^task_runs|title$/.test(without)) assert.deepEqual(plain(r.db.prepare("select id, wait from hermes_cards where id in ('c', 'p') order by id").all()), [{ id: 'c', wait: 'question' }, { id: 'p', wait: null }], without);
     assert.ok(r.db.prepare("select evidence from findings where key = 'global|hermes-columns' and closed_at is null").get().evidence.includes(without)); assert.ok(state(r.db)); r.db.close();
   }
   const z = hermes(machine()); fs.writeFileSync(path.join(z.root, 'kanban.db'), 'not a database, but long enough for a header'); r = run(); assert.deepEqual(r.errors, ['hermes board default: the database cannot be read']); r.db.close();
