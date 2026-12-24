@@ -51,8 +51,11 @@ function runnerState(project, over = {}) {
 // other text column that the scan does not read: a chat (h1), its subagent (h2), and a chat whose one-word fields hold sentences (h3).
 function hermesState(dirs, project) {
   const root = path.join(dirs.root, 'hermes'); process.env.CONTROL_HERMES_DIR = root; fs.mkdirSync(path.join(root, 'memories'), { recursive: true });
-  for (const f of ['MEMORY.md', 'USER.md']) write(path.join(root, 'memories', f), `memory of ${SECRET}\n`);
-  write(path.join(root, 'SOUL.md'), SECRET);
+  // The files of Hermes count with the switch in the config: the secret is in the text of each one. The memory is above its limit, so it has a finding.
+  fs.writeFileSync(process.env.CONTROL_LOCAL_CONFIG, JSON.stringify({ neverOpen: ['reference'], hermes: true }));
+  for (const f of ['MEMORY.md', 'USER.md']) write(path.join(root, 'memories', f), `memory of ${SECRET} and \`~/.hermes/${SECRET}\`\n§\n${'x'.repeat(2300)}\n`);
+  write(path.join(root, 'config.yaml'), `api_key: ${SECRET}\nmemory:\n  memory_char_limit: 2000 # ${SECRET}\n  user_char_limit: ${SECRET}\n`);
+  for (const f of [path.join(root, 'SOUL.md'), path.join(root, 'skills', 'mine', 'SKILL.md'), path.join(project, 'AGENTS.md'), path.join(project, 'docs', 'HANDOVER.md')]) write(f, `---\nname: ${SECRET}\n---\n${SECRET}\n`);
   const h = new DatabaseSync(path.join(root, 'state.db')); const t = Date.now() / 1000; const s = `text with ${SECRET}`;
   h.exec(`pragma journal_mode = wal; create table system_prompts (hash text, content text); create table state_meta (key text, value text);
     create table sessions (id text primary key, source text, parent_session_id text, model text, model_config text, system_prompt text, title text, display_name text, user_id text, chat_id text, session_key text, origin_json text,
@@ -178,6 +181,10 @@ test('SCAN-2 (A3) no text of a session reaches the store: not a prompt, an answe
     { id: 'k2', title: 'Card k2', project: p, stage: 'committed', wait: null, done: 1, approved: 1, pr: 7, session_id: null },
     { id: 'k3', title: 'Card k3', project: p, stage: 'queued', wait: null, done: 0, approved: 0, pr: null, session_id: null }]);
   assert.equal(db.prepare("select waiting from sessions where id = 'h1'").get().waiting, 'clarify');
+  assert.deepEqual(db.prepare('pragma table_info(context_files)').all().map((c) => c.name), ['project', 'path', 'kind', 'lines', 'bytes', 'chars', 'char_limit']);
+  assert.deepEqual(plain(db.prepare('select path, kind, char_limit from context_files order by path').all()), [{ path: 'AGENTS.md', kind: 'agents', char_limit: null }, { path: 'docs/HANDOVER.md', kind: 'handover', char_limit: null }, { path: '~/.hermes/SOUL.md', kind: 'soul', char_limit: null },
+    { path: '~/.hermes/memories/MEMORY.md', kind: 'hermes_memory', char_limit: 2000 }, { path: '~/.hermes/memories/USER.md', kind: 'hermes_user', char_limit: 1375 }, { path: '~/.hermes/skills/mine/SKILL.md', kind: 'skill', char_limit: null }]);
+  assert.equal(db.prepare("select count(*) n from findings where key like '%hermes-memory:%'").get().n, 2);
   assert.deepEqual(plain(db.prepare("select id, project, cwd, kind, entrypoint, model, last_tool, running_tool, context_tokens, context_window from sessions where source = 'hermes' order by id").all()), [
     { id: 'h1', project: p, cwd: p, kind: 'main', entrypoint: 'telegram', model: 'claude-opus-5-5', last_tool: 'clarify', running_tool: 'clarify', context_tokens: 40, context_window: 100 },
     { id: 'h3', project: null, cwd: null, kind: null, entrypoint: null, model: null, last_tool: null, running_tool: null, context_tokens: 0, context_window: null }]);

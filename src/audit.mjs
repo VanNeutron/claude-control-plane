@@ -4,10 +4,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { claudeDir, projectsDir, projectsSetting, dataDir, neverOpen } from './paths.mjs';
+import { claudeDir, projectsDir, projectsSetting, dataDir, neverOpen, hermesDir } from './paths.mjs';
 import { setMeta } from './db.mjs';
 import { GIT_SAFE } from './git.mjs';
-import { withImports, encoded } from './context.mjs';
+import { withImports, encoded, hermesAuditFiles, isHermesMemory, outsideName } from './context.mjs';
 
 const HOME = () => process.env.HOME || '';
 const mdIn = (dir) => { try { return fs.readdirSync(dir, { recursive: true }).filter((f) => String(f).endsWith('.md')).map((f) => path.join(dir, String(f))); } catch { return []; } };
@@ -16,7 +16,8 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { retu
 const closed = (p) => neverOpen().some((n) => { const d = path.join(projectsDir(), n); return p === d || p.startsWith(`${d}/`); });
 
 // The instruction files of one project, as src/context.mjs lists them: CLAUDE.md with its imports, the rules,
-// MEMORY.md and the decision log.
+// MEMORY.md and the decision log. With the switch "hermes" on also AGENTS.md, SOUL.md and the factory skill. Never the
+// memory or the user profile of Hermes, also when a CLAUDE.md imports them or a link leads there.
 export function instructionFiles(project) {
   const seen = new Set(); const global = project === 'global';
   withImports(path.join(global ? claudeDir() : project, 'CLAUDE.md'), 0, seen);
@@ -24,7 +25,8 @@ export function instructionFiles(project) {
     path.join(claudeDir(), 'projects', encoded(project), 'memory', 'MEMORY.md'), ...['docs/decisions.md', 'docs/DECISIONS.md', 'DECISIONS.md'].map((r) => path.join(project, r))];
   // A file that CLAUDE.md imports can also be a rule file, and the disk of this Mac does not see the case of a
   // letter: docs/decisions.md and docs/DECISIONS.md can be one file. Each file counts one time.
-  return [...new Map(files.filter((f) => fs.existsSync(f)).map((f) => [fs.realpathSync.native(f), f])).values()];
+  // The last name wins: an AGENTS.md that is a link to CLAUDE.md keeps the name CLAUDE.md.
+  return [...new Map([...hermesAuditFiles(project), ...files].filter((f) => fs.existsSync(f)).map((f) => [fs.realpathSync.native(f), f]).filter(([r]) => !isHermesMemory(r))).values()];
 }
 
 // The place on the disk of a text in backticks, or null when the text is not a path that this check judges.
@@ -37,6 +39,7 @@ function target(text, root) {
   const t = text.replace(/:\d+(-\d+)?$/, '');
   let p; const pd = projectsSetting();
   if (t === '~/.claude' || t.startsWith('~/.claude/')) p = claudeDir() + t.slice(9);
+  else if (t.startsWith('~/.hermes/')) p = hermesDir() + t.slice(9);
   else if (t === pd || t.startsWith(`${pd}/`)) p = projectsDir() + t.slice(pd.length);
   else if (t.startsWith('~/')) p = path.join(HOME(), t.slice(2));
   else if (t.startsWith('/Users/')) p = t;
@@ -70,7 +73,7 @@ const shown = (f, project) => {
   if (project !== 'global' && f === path.join(claudeDir(), 'projects', encoded(project), 'memory', 'MEMORY.md')) return 'MEMORY.md';
   if (project !== 'global' && f.startsWith(`${project}/`)) return path.relative(project, f);
   if (f.startsWith(`${claudeDir()}/`)) return `~/.claude/${path.relative(claudeDir(), f)}`;
-  return HOME() && f.startsWith(`${HOME()}/`) ? `~/${path.relative(HOME(), f)}` : f;
+  return outsideName(f);
 };
 
 // Each file named .env in the project root or one folder below it. A hidden folder of git, node_modules, a

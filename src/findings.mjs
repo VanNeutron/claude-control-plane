@@ -4,6 +4,7 @@ import path from 'node:path';
 import { usualSeconds, isDefaultBranchRun } from './ci.mjs';
 import { heldPr, mergedPr } from './runner.mjs';
 import { cardNow } from './hermes.mjs';
+import { sizeBefore } from './context.mjs';
 import { NOTE } from './requests.mjs';
 import { REPO } from './paths.mjs';
 import os from 'node:os';
@@ -128,6 +129,17 @@ export function makeFindings(db, now, limits, backlogs, scanInfo = { errors: [],
     const where = f.project === 'global' ? 'Global' : path.basename(f.project);
     if (f.kind === 'claude_md' && f.lines > limits.claudeMdLines) add(f.project, 'instructions', 'cleanup', `size:${f.path}`, `${where} ${f.path} has ${f.lines} lines; the guide is ${limits.claudeMdLines}`, `${f.lines} lines and ${f.bytes} bytes, with its imports`, 'Move detail to a skill or a rule file that loads on demand.');
     if (f.kind === 'memory' && (f.lines > limits.memoryMdLines || f.bytes > limits.memoryMdBytes)) add(f.project, 'instructions', 'cleanup', `size:${f.path}`, `${where} MEMORY.md has ${f.lines} lines; lines after ${limits.memoryMdLines} do not load`, `${f.lines} lines and ${f.bytes} bytes`, 'Ask Claude to consolidate the memory of this project.');
+    // The memory and the user profile of Hermes have a limit in characters: above it, Hermes saves nothing new (docs/specs/hermes-source.md, section 11).
+    if (f.char_limit) {
+      const what = f.kind === 'hermes_user' ? 'user profile' : 'memory'; const profile = /\/profiles\/([^/]+)\//.exec(f.path)?.[1];
+      if (100 * f.chars >= limits.hermesMemoryPct * f.char_limit) add(f.project, 'instructions', 'cleanup', `hermes-memory:${f.path}`, `Hermes ${what}${profile ? ` of the profile ${profile}` : ''} is ${Math.floor(100 * f.chars / f.char_limit)}% full: ${f.chars} of ${f.char_limit} characters`,
+        `${f.path} has ${f.chars} characters; the limit of Hermes is ${f.char_limit}.`, `In Hermes: ask it to shorten its ${what}, and to remove what is old or written in another place.`);
+      continue;
+    }
+    // Growth: an instruction file or a decision log that became much longer in some days, whatever its size is.
+    const old = sizeBefore(db, f, now, limits.growthDays); const more = old ? f.lines - old.lines : 0;
+    if (more > limits.growthLines && 100 * more > limits.growthPct * old.lines) add(f.project, 'instructions', 'cleanup', `growth:${f.path}`, `${where} ${f.path} grew by ${more} lines since ${old.day}`,
+      `${old.lines} lines on ${old.day}, ${f.lines} lines now (${Math.round(100 * more / old.lines)}% more). The limit is ${limits.growthLines} lines and ${limits.growthPct}% in ${limits.growthDays} days.`, 'Read what is new in it. Remove what is said two times, and move detail or old entries to a file that loads on demand.');
   }
   return out;
 }
