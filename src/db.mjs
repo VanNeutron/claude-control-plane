@@ -15,7 +15,8 @@ create table if not exists commits (project text, sha text, at text, subject tex
 create table if not exists sessions (id text primary key, project text, cwd text, kind text, entrypoint text, model text, first_at text, last_at text,
   ended_at text, input_tokens int default 0, output_tokens int default 0, cache_read_tokens int default 0, cache_creation_tokens int default 0,
   context_tokens int default 0, compactions int default 0, tool_counts text default '{}', files_edited int default 0, last_tool text,
-  waiting text, transcript text, offset int default 0, size int default 0, last_msg text, bg_open text default '[]');
+  waiting text, transcript text, offset int default 0, size int default 0, last_msg text, bg_open text default '[]',
+  source text not null default 'claude', running_tool text, context_window int);
 create table if not exists events (id integer primary key, session_id text, event text, at text, cwd text, tool text, detail text);
 create index if not exists events_session on events (session_id, at);
 create table if not exists runners (project text primary key, state text, reason text, pid int, active int, runs int, sessions int, memory_gb real, at text);
@@ -33,7 +34,8 @@ create table if not exists session_prs (session_id text, repo text, number int, 
 create table if not exists prs (project text, number int, branch text, state text, draft int, comments int, title text, sha text, created_at text, updated_at text,
   merged_at text, primary key (project, number));
 create table if not exists subagents (id text primary key, session_id text, type text, model text, first_at text, last_at text, finished int default 0,
-  tokens int default 0, context_tokens int default 0, tool_calls int default 0, last_tool text, last_msg text, offset int default 0, size int default 0, parent_id text);
+  tokens int default 0, context_tokens int default 0, tool_calls int default 0, last_tool text, last_msg text, offset int default 0, size int default 0, parent_id text,
+  source text not null default 'claude', running_tool text, context_window int);
 create table if not exists limits (name text primary key, used_pct real, resets_at text, seen_at text);
 create table if not exists claims (finding_id int primary key, root text, pr int, at text, session_id text);
 create table if not exists finding_marks (finding_id int primary key, seen_at text, shelved_until text);
@@ -57,6 +59,7 @@ export function openDb(file = dbPath()) {
   // A column that a later version added to a table of an older store.
   const column = (table, name, type) => { if (!db.prepare(`pragma table_info(${table})`).all().some((c) => c.name === name)) { try { db.exec(`alter table ${table} add column ${name} ${type}`); } catch { /* the scan and the server added it at the same moment */ } } };
   column('sessions', 'last_msg', 'text'); column('sessions', 'bg_open', "text default '[]'"); column('subagents', 'parent_id', 'text'); column('queue_items', 'pr', 'int');
+  for (const t of ['sessions', 'subagents']) { column(t, 'source', "text not null default 'claude'"); column(t, 'running_tool', 'text'); column(t, 'context_window', 'int'); } // docs/specs/hermes-source.md
   column('ci_runs', 'fork', 'int'); // no default: a row of an older store keeps null, and null counts as a fork run
   for (const ext of ['-wal', '-shm']) { try { fs.chmodSync(file + ext, 0o600); } catch { /* not there yet */ } }
   return db;

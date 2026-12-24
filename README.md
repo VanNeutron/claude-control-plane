@@ -20,7 +20,7 @@ See it with fake data before you install: `bin/control demo` (then open http://1
 | ci | A run that is active for more than twice the usual time of its workflow and more than 5 minutes; with fewer than 3 green runs of the workflow, more than 20 minutes. A workflow whose usual time on pull requests is above 5 minutes (`ciPrSlowMinutes`) | 3, clean-up |
 | harness | A runner item that is blocked on a question; a session that waits for a permission or for your input | 1, now |
 | harness | A runner item whose change waits for your merge. An item that is held (the mark `[held]`, a draft pull request, or "not for merge" in its title), an item at CI (`[ci]`) and an item whose pull request is merged do not count | 2, today |
-| harness | A runner session that ended with no result; a scan with errors; a scan that takes more than 20 seconds; plan limits that are old or never came (only with `planLimits` on) | 3, clean-up |
+| harness | A runner session that ended with no result; a scan with errors; a scan that takes more than 20 seconds; plan limits that are old or never came (only with `planLimits` on); a Hermes database with other columns (only with `hermes` on) | 3, clean-up |
 | backlog | A backlog file in a format that the parser cannot read | 3, clean-up |
 | instructions | A CLAUDE.md over 200 lines with its imports; a MEMORY.md over 200 lines or 25 KB; a path in backticks in an instruction file that is not on the disk (not a path that git ignores, a name pattern such as `docs/NN-name.md`, a credentials file, or a line of a decision log); an audit finding (two rules that conflict, a duplicate rule, a rule that names a thing that is gone); no audit result for 9 days | 3, clean-up |
 
@@ -100,6 +100,7 @@ All data is in `~/Library/Application Support/claude-control/` (folder mode 700,
 - **Text that an outsider can set reaches the copied prompt.** The names of workflows and jobs, and the branch names and titles of pull requests, come from GitHub. The "Copy for Claude Code" prompt marks the text of a finding as data, but read what you paste.
 - **It runs git each 30 seconds in each repository of the projects folder.** Each call turns off `core.fsmonitor` and `log.showSignature`, so a repository config cannot make the scan start a program by these keys. A repository whose own `.git/config` and `.gitattributes` define a clean filter can still run that filter during `git status`, as it does when you run `git status` there yourself. Do not put a repository that you do not trust in the projects folder.
 - **It reads GitHub with your `gh` sign-in**, read only, each 10 minutes for a project with no work and each scan while a run is active.
+- **Hermes as a second source: off by default.** With `"hermes": true` in `config/local.json`, the scan reads the sessions, headless runs and subagents of the Hermes agent from `~/.hermes/state.db` and from the database of each Hermes profile. These databases also hold your conversations with Hermes. The scan takes ids, names, times and counts only, and writes nothing there (`docs/specs/hermes-source.md`, tests SCAN-2 and HERMES-7). While the switch is off, it opens no file of Hermes (HERMES-3). The page shows a Hermes chat in a project as a main session; headless runs and chats in no project are only in the JSON (the fields `headless` and `noProject`).
 
 ## Limits and status
 

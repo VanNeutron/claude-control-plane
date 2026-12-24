@@ -37,6 +37,8 @@ export function projectLimit(l, now, staleMinutes) {
 
 export function buildState(db, limits, now = new Date().toISOString()) {
   const all = (sql, ...a) => db.prepare(sql).all(...a).map((r) => ({ ...r }));
+  // Hermes gives the window of each session. For Claude Code it comes from the config.
+  const fillOf = (s) => (s.context_window ? Math.round(100 * s.context_tokens / s.context_window) : fill(s.context_tokens, (limits.contextWindowByModel || {})[s.model] || limits.contextWindowTokens));
   const activeSince = new Date(Date.parse(now) - limits.sessionActiveMinutes * 60000).toISOString();
   // A finding with a shelve that did not end is not in a list or a count: it is in "shelved". The scan deletes an ended shelve.
   const open = all('select f.*, m.seen_at, m.shelved_until from findings f left join finding_marks m on m.finding_id = f.id where f.closed_at is null order by f.first_seen').sort((a, b) => priorityOf(a) - priorityOf(b));
@@ -70,9 +72,38 @@ export function buildState(db, limits, now = new Date().toISOString()) {
   };
   // The changes of a project: each open pull request, and each one that was merged in the last 2 hours.
   const changesOf = (project) => all("select * from prs where project = ? and (state = 'OPEN' or (state = 'MERGED' and merged_at > ?)) order by number desc", project, new Date(Date.parse(now) - 2 * 3600000).toISOString()).map(change);
+  // The subagents of a session, from their own records. One is live until Claude Code marks its record as finished; a few end with no mark, so one with no
+  // line for one hour is not shown as live. An ended one stays on the page for 10 minutes. A subagent that a subagent started is in the children of
+  // its parent; when its parent is not on the page, it is at the top.
+  const agentsOf = (id) => {
+    const list = all('select * from subagents where session_id = ? order by first_at desc', id).map((a) => {
+      const live = !a.finished && Date.parse(a.last_at) > Date.parse(now) - 3600000;
+      return { id: a.id, session: id, type: a.type, model: a.model, startedAt: a.first_at, lastAt: a.last_at, live, tokens: a.tokens, toolCalls: a.tool_calls, lastTool: a.last_tool,
+        contextPct: fillOf(a), parent: a.parent_id, source: a.source, runningTool: a.running_tool };
+    }).filter((a) => a.live || Date.parse(a.lastAt) > Date.parse(now) - 10 * 60000).slice(0, 12);
+    const tree = ({ parent, ...a }) => ({ ...a, children: list.filter((c) => c.parent === a.id).map(tree) });
+    return list.filter((a) => !list.some((b) => b.id === a.parent)).map(tree);
+  };
+  const everyAgent = (agents) => agents.flatMap((a) => [a, ...everyAgent(a.children)]);
+  // The sessions of Hermes (docs/specs/hermes-source.md, section 8) of one project, or with null the ones of no project. A chat has the rule of a main
+  // session: it leaves the page 10 minutes after its last sign of life, but a tool or a subagent that runs keeps it. A headless run stays until 10 minutes
+  // after its end. One with no end and no sign of life for sessionActiveMinutes is "silent", not live, and leaves after 12 hours.
+  const ago = (minutes) => new Date(Date.parse(now) - minutes * 60000).toISOString();
+  const hermesOf = (project) => {
+    const rows = all("select * from sessions where source = 'hermes' and project is ? and last_at > ? order by last_at desc", project, ago(12 * 60)).map((s) => {
+      const agents = agentsOf(s.id); const subagents = everyAgent(agents).filter((a) => a.live).length;
+      return { kind: s.kind, ended: s.ended_at, row: { id: s.id, source: s.source, background: [], agents, changes: [], where: s.entrypoint, model: s.model, firstAt: s.first_at, contextPct: fillOf(s), contextTokens: s.context_tokens,
+        compactions: s.compactions, lastAt: s.last_at, lastTool: s.last_tool, runningTool: s.running_tool, waiting: s.waiting, tokens: s.input_tokens + s.output_tokens + s.cache_creation_tokens, subagents } };
+    });
+    return { chats: rows.filter((r) => r.kind === 'main' && !r.ended && (r.row.lastAt >= ago(10) || r.row.subagents || (r.row.runningTool && r.row.lastAt > activeSince))).map((r) => r.row),
+      headless: rows.filter((r) => r.kind === 'headless' && (!r.ended || r.ended >= ago(10))).map((r) => {
+        const silent = !r.ended && r.row.lastAt <= activeSince && !r.row.subagents;
+        return { ...r.row, endedAt: r.ended, live: !r.ended && !silent, silent };
+      }) };
+  };
   const projects = all('select * from projects order by name').map((p) => {
     // A main session is on the page while it is active, and for 12 hours while it waits for the user.
-    const sessions = all("select * from sessions where project = ? and kind = 'main' and ended_at is null and (last_at > ? or (waiting is not null and last_at > ?)) order by last_at desc", p.path, activeSince, new Date(Date.parse(now) - 12 * 3600000).toISOString())
+    const sessions = all("select * from sessions where project = ? and kind = 'main' and source = 'claude' and ended_at is null and (last_at > ? or (waiting is not null and last_at > ?)) order by last_at desc", p.path, activeSince, new Date(Date.parse(now) - 12 * 3600000).toISOString())
       // The start event of a session is not work: the desktop app sends it when the user only opens an old session.
       .map((s) => ({ ...s, last_at: all("select max(at) at from events where session_id = ? and event not in ('SessionStart', 'SessionEnd')", s.id)[0].at
         // With no work event in the store, the last time counts only if it is not the time of a start event.
@@ -114,31 +145,19 @@ export function buildState(db, limits, now = new Date().toISOString()) {
         blocked: Boolean(w.blocked) && q?.status === 'blocked', blockerFile: w.blocker_file, waiting: waiting && !held, held: held ? { pr: held.number ?? null, draft: Boolean(held.draft), ...(held.mark && { mark: true }) } : null,
         atCi: atCi ? { pr: openPr(db, p.path, w.item)?.number ?? null } : null, worktreeLeft: Boolean(w.worktree_left), ci: ciOf(w.branch), costUsd: w.cost_usd };
     };
-    // The subagents of a session, from their own records. One is live until Claude Code marks its record as finished; a few end with no mark, so one with no
-    // line for one hour is not shown as live. An ended one stays on the page for 10 minutes. A subagent that a subagent started is in the children of
-    // its parent; when its parent is not on the page, it is at the top.
-    const agentsOf = (id) => {
-      const list = all('select * from subagents where session_id = ? order by first_at desc', id).map((a) => {
-        const live = !a.finished && Date.parse(a.last_at) > Date.parse(now) - 3600000;
-        return { id: a.id, session: id, type: a.type, model: a.model, startedAt: a.first_at, lastAt: a.last_at, live, tokens: a.tokens, toolCalls: a.tool_calls, lastTool: a.last_tool,
-          contextPct: fill(a.context_tokens, (limits.contextWindowByModel || {})[a.model] || limits.contextWindowTokens), parent: a.parent_id };
-      }).filter((a) => a.live || Date.parse(a.lastAt) > Date.parse(now) - 10 * 60000).slice(0, 12);
-      const tree = ({ parent, ...a }) => ({ ...a, children: list.filter((c) => c.parent === a.id).map(tree) });
-      return list.filter((a) => !list.some((b) => b.id === a.parent)).map(tree);
-    };
-    const everyAgent = (agents) => agents.flatMap((a) => [a, ...everyAgent(a.children)]);
     // The same rule as mainState: only success is green.
     const mainCi = mainRun ? (mainRun.status !== 'completed' ? 'running' : mainRun.conclusion === 'success' ? 'green' : 'red') : (p.has_ci ? 'pending' : 'none');
     const backlogFile = all("select source, count(*) n from backlog_items where project = ? and source != '.runner/queue.md' group by source", p.path)[0];
-    const shown = sessions.map((s) => ({ id: s.id, // A command that was stopped by hand writes no end line. One that is older than 12 hours is not shown as active.
+    const claude = sessions.map((s) => ({ id: s.id, source: s.source, // A command that was stopped by hand writes no end line. One that is older than 12 hours is not shown as active.
         background: JSON.parse(s.bg_open || '[]').map((b) => b[1]).filter((at) => Date.parse(at) > Date.parse(now) - 12 * 3600000), agents: agentsOf(s.id),
-        changes: changesOf(p.path).filter((c) => c.sessions.includes(s.id)), where: s.entrypoint, model: s.model, firstAt: s.first_at, contextPct: fill(s.context_tokens, (limits.contextWindowByModel || {})[s.model] || limits.contextWindowTokens), contextTokens: s.context_tokens,
-        compactions: s.compactions, lastAt: s.last_at, lastTool: s.last_tool, waiting: s.waiting, tokens: s.input_tokens + s.output_tokens + s.cache_creation_tokens }))
+        changes: changesOf(p.path).filter((c) => c.sessions.includes(s.id)), where: s.entrypoint, model: s.model, firstAt: s.first_at, contextPct: fillOf(s), contextTokens: s.context_tokens,
+        compactions: s.compactions, lastAt: s.last_at, lastTool: s.last_tool, runningTool: s.running_tool, waiting: s.waiting, tokens: s.input_tokens + s.output_tokens + s.cache_creation_tokens }))
         // The desktop app writes no end event when the user leaves a session. A session with no activity for 10 minutes, and with no work in the background, is not on the page.
         .map((x) => ({ ...x, subagents: everyAgent(x.agents).filter((a) => a.live).length }))
         .filter((x) => x.background.length || x.subagents || x.waiting || Date.parse(x.lastAt) >= Date.parse(now) - 10 * 60000);
+    const hermes = hermesOf(p.path); const shown = [...claude, ...hermes.chats];
     return {
-      name: p.name, path: p.path, active: shown.length + live.length > 0,
+      name: p.name, path: p.path, active: shown.length + live.length + hermes.headless.filter((x) => x.live).length > 0,
       blocking: needs(mine), cleanup: mine.filter((f) => f.severity === 'cleanup').length,
       branch: p.head_branch, defaultBranch: p.default_branch, dirty: p.dirty_count, unpushed: p.unpushed_count, hasRemote: Boolean(p.remote),
       mainState: mainRun ? (mainRun.status !== 'completed' ? 'CI in progress' : mainRun.conclusion === 'success' ? 'CI green' : `CI ${mainRun.conclusion}`) : (p.has_ci ? 'no CI run read yet' : 'no CI'),
@@ -149,7 +168,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
         needsYou: needs(mine), waitingOnCi: ciActive.length,
         worktreesLeft: all('select path from worktrees where project = ? and is_runner = 1', p.path).filter((w) => !live.some((l) => l.worktree === w.path)).length },
       runner: runner ? { active: Boolean(runner.active), state: runner.state, reason: runner.reason, at: runner.at } : null,
-      sessions: shown,
+      sessions: shown, headless: hermes.headless, // the headless runs of Hermes; a runner of Claude Code is in workstreams
       workstreams: [...live, ...kept].map(card),
       // The open pull requests that no session on this page made (a bot, an older session).
       otherChanges: changesOf(p.path).filter((c) => c.state === 'OPEN' && !c.sessions.some((id) => shown.some((s) => s.id === id))),
@@ -170,6 +189,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
       health: Object.fromEntries(CATEGORIES.map((c) => { const ps = mine.filter((f) => f.category === c).map(priorityOf); return [c, !ps.length ? 'ok' : ['blocking', 'today', 'cleanup'][Math.min(...ps) - 1]]; })),
     };
   });
+  const elsewhere = hermesOf(null);
   const sample = all('select * from samples order by at desc limit 1')[0] || null;
   return { now, lastScan: JSON.parse(all("select value from meta where key = 'last_scan'")[0]?.value || 'null'),
     machine: sample && { cpuPct: sample.cpu_pct, memUsedGb: sample.mem_used_gb, memTotalGb: sample.mem_total_gb, runnerGb: sample.runner_rss_gb,
@@ -186,7 +206,9 @@ export function buildState(db, limits, now = new Date().toISOString()) {
     totals: { runners: projects.reduce((n, p) => n + p.stats.runners, 0), blocking: needs(findings), cleanup: findings.filter((f) => f.severity === 'cleanup').length,
       // Priority 1, 2 and 3 apart: the header, the banner and the rail count priority 1 as "need you".
       priorities: counts(findings), sessions: projects.reduce((n, p) => n + p.sessions.length, 0), waitingOnCi: projects.reduce((n, p) => n + p.stats.waitingOnCi, 0), queued: projects.reduce((n, p) => n + p.stats.queued, 0) },
-    categories: CATEGORIES, stages: STAGES, changeStages: CHANGE_STAGES, projects, findings: findings.map(finding), shelved: shelvedRows.map(finding), globalFiles: contextFiles(db, 'global', limits, now) };
+    categories: CATEGORIES, stages: STAGES, changeStages: CHANGE_STAGES, projects,
+    // The sessions of Hermes in no project (a chat about several projects). The totals do not count them.
+    noProject: { sessions: elsewhere.chats, headless: elsewhere.headless }, findings: findings.map(finding), shelved: shelvedRows.map(finding), globalFiles: contextFiles(db, 'global', limits, now) };
 }
 
 function contextFiles(db, project, limits, now) {
