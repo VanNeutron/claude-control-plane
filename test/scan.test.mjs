@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { machine, repo, write, sh, snapshot, dump, SECRET, fakeGhRest, restRun } from './helpers.mjs';
 import { openDb } from '../src/db.mjs';
 import { scan } from '../src/scan.mjs';
-import { dbPath, eventsPath, REPO } from '../src/paths.mjs';
+import { buildState } from '../src/view.mjs';
+import { dbPath, eventsPath, REPO, thresholds } from '../src/paths.mjs';
 import { encoded } from '../src/context.mjs';
 import { parseBacklog } from '../src/backlog.mjs';
 import { findProjects } from '../src/git.mjs';
@@ -43,6 +45,35 @@ function runnerState(project, over = {}) {
     run: 1, pid: 999999999, model: 'opus', worktree: path.join(project, '..', '.worktrees', path.basename(project), 'runner-38-address'), start: new Date(Date.now() - 3600000).toISOString(),
     end: new Date().toISOString(), stage: 'blocked', result: 'blocked', branch: 'feature/38-address', commits: 2, pushed: false, peakRssGb: 1.4,
     activity: `Bash: grep ${SECRET}`, blocker: `Which customer, ${SECRET}?`, ...over }));
+}
+
+// A database of Hermes with the secret in each place that docs/specs/hermes-source.md, section 4, names, and in each
+// other text column that the scan does not read: a chat (h1), its subagent (h2), and a chat whose one-word fields hold sentences (h3).
+function hermesState(dirs, project) {
+  const root = path.join(dirs.root, 'hermes'); process.env.CONTROL_HERMES_DIR = root; fs.mkdirSync(path.join(root, 'memories'), { recursive: true });
+  for (const f of ['MEMORY.md', 'USER.md']) write(path.join(root, 'memories', f), `memory of ${SECRET}\n`);
+  write(path.join(root, 'SOUL.md'), SECRET);
+  const h = new DatabaseSync(path.join(root, 'state.db')); const t = Date.now() / 1000; const s = `text with ${SECRET}`;
+  h.exec(`pragma journal_mode = wal; create table system_prompts (hash text, content text); create table state_meta (key text, value text);
+    create table sessions (id text primary key, source text, parent_session_id text, model text, model_config text, system_prompt text, title text, display_name text, user_id text, chat_id text, session_key text, origin_json text,
+      last_activity_description text, end_reason text, git_branch text, git_repo_root text, handoff_error text, tool_names text, started_at real, ended_at real, tool_call_count int, input_tokens int, output_tokens int, cache_read_tokens int, cache_write_tokens int, cwd text);
+    create table messages (id integer primary key, session_id text, role text, content text, api_content text, reasoning text, reasoning_content text, reasoning_details text, tool_calls text, tool_call_id text, tool_name text, display_metadata text, timestamp real, active int default 1)`);
+  h.prepare('insert into system_prompts values (?, ?)').run('x', s); h.prepare('insert into state_meta values (?, ?)').run('question', s);
+  const session = h.prepare(`insert into sessions values (?, ?, ?, ?, ?, ${Array(13).fill('?').join(', ')}, ?, null, 1, 2, 3, 4, 5, ?)`);
+  const conf = JSON.stringify({ note: s, _delegate_from: s, goal: s, _usage_anchor: { prompt_tokens: 40, text: s }, _context_route: { context_length: 100, model: s } });
+  const deep = path.join(project, 'fixtures', SECRET);
+  session.run('h1', 'telegram', null, 'claude-opus-5-5', conf, ...Array(13).fill(s), t - 60, deep);
+  session.run('h2', 'subagent', 'h1', 'claude-opus-5-5', conf, ...Array(13).fill(s), t - 50, deep);
+  session.run('h3', s, s, s, JSON.stringify({ _usage_anchor: { prompt_tokens: s }, _context_route: { context_length: s } }), ...Array(13).fill(s), t - 60, path.join(dirs.root, SECRET));
+  session.run(`h4 ${SECRET}`, 'local', null, 'm', '{}', ...Array(13).fill(s), t - 60, deep); // an id that is not one word: no row
+  const message = h.prepare('insert into messages (session_id, role, content, api_content, reasoning, reasoning_content, reasoning_details, tool_calls, tool_call_id, tool_name, display_metadata, timestamp) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const call = (id, name) => ({ id, call_id: id, type: 'function', note: s, function: { name, arguments: JSON.stringify({ command: s, goal: s, content: s, question: s }) } });
+  for (const id of ['h1', 'h2', 'h3']) {
+    message.run(id, 'user', s, s, null, null, null, null, null, null, s, t - 40);
+    message.run(id, 'assistant', s, s, s, s, s, JSON.stringify([call(s, id === 'h3' ? s : 'read_file'), call('c2', id === 'h1' ? 'clarify' : id === 'h2' ? 'memory' : s)]), null, null, s, t - 30);
+    message.run(id, 'tool', s, s, null, null, null, null, s, s, s, t - 20);
+  }
+  h.close();
 }
 
 test('SCAN-1 a project, its git state, its runner, its backlog and its session reach the store', () => {
@@ -111,7 +142,14 @@ test('SCAN-2 (A3) no text of a session reaches the store: not a prompt, an answe
   sh(p, 'git', 'remote', 'add', 'origin', 'https://github.com/Owner/Shop.git'); write(path.join(p, '.github', 'workflows', 'gates.yml'), 'name: gates\n');
   fakeGhRest(dirs, { runs: [restRun(21, { head_repository: { id: 2, full_name: `${SECRET}/fork`, owner: { login: SECRET } }, head_commit: { message: SECRET }, actor: { login: SECRET }, display_title: SECRET }),
     restRun(22, { head_repository: null, head_commit: { message: SECRET } }), restRun(23)] });
-  assert.deepEqual(scan().errors, []); const db = openDb();
+  // Hermes, the second source, with its switch on.
+  hermesState(dirs, p);
+  assert.deepEqual(scan({ limits: { hermes: true } }).errors, []); const db = openDb();
+  assert.deepEqual(plain(db.prepare("select id, project, cwd, kind, entrypoint, model, last_tool, running_tool, context_tokens, context_window from sessions where source = 'hermes' order by id").all()), [
+    { id: 'h1', project: p, cwd: p, kind: 'main', entrypoint: 'telegram', model: 'claude-opus-5-5', last_tool: 'clarify', running_tool: 'clarify', context_tokens: 40, context_window: 100 },
+    { id: 'h3', project: null, cwd: null, kind: null, entrypoint: null, model: null, last_tool: null, running_tool: null, context_tokens: 0, context_window: null }]);
+  assert.deepEqual(plain(db.prepare("select id, session_id, parent_id, type, last_tool, running_tool from subagents where source = 'hermes'").all()), [{ id: 'h2', session_id: 'h1', parent_id: null, type: null, last_tool: 'memory', running_tool: 'memory' }]);
+  assert.ok(!JSON.stringify(buildState(db, thresholds())).includes(SECRET), 'the JSON of the dashboard holds no secret');
   // BREQ-15: the table of the backlog requests has only the columns of the spec, and the check of the dump below covers it.
   assert.deepEqual(db.prepare('pragma table_info(backlog_requests)').all().map((c) => c.name), ['id', 'project', 'kind', 'item_id', 'before_id', 'title', 'detail', 'created_at', 'state', 'closed_at']);
   assert.deepEqual(plain(db.prepare('select run_id, fork from ci_runs order by run_id').all()), [{ run_id: 21, fork: 1 }, { run_id: 22, fork: 1 }, { run_id: 23, fork: 0 }]);
@@ -123,11 +161,11 @@ test('SCAN-2 (A3) no text of a session reaches the store: not a prompt, an answe
   assert.deepEqual(plain(db.prepare('select name, used_pct, resets_at from limits').all()), [{ name: 'seven_day', used_pct: 63, resets_at: '2100-01-01T00:00:00.000Z' }]);
   assert.ok(all.includes('38-address') && all.includes('claude-opus-5-5') && all.includes('permission_prompt'), 'the store is not empty: it holds the names and the numbers');
   assert.equal(db.prepare('select count(*) n from events').get().n, 7);
-  assert.deepEqual(plain(db.prepare('select id, cwd, project from sessions order by id').all()), [{ id: 's1', cwd: p, project: p }, { id: 's2', cwd: p, project: p }, { id: 's4', cwd: p, project: p }, { id: 's5', cwd: path.dirname(gone), project: p }], 'a session keeps the root of its project, not the folder below it');
+  assert.deepEqual(plain(db.prepare("select id, cwd, project from sessions where source = 'claude' order by id").all()), [{ id: 's1', cwd: p, project: p }, { id: 's2', cwd: p, project: p }, { id: 's4', cwd: p, project: p }, { id: 's5', cwd: path.dirname(gone), project: p }], 'a session keeps the root of its project, not the folder below it');
   assert.deepEqual(plain(db.prepare("select kind, input_tokens, length(transcript) n from sessions where id in ('s4', 's5') order by id").all()), [{ kind: 'main', input_tokens: 10, n: 32 }, { kind: 'runner', input_tokens: 10, n: 32 }]);
-  assert.deepEqual(plain(db.prepare('select id, session_id, type, model, tool_calls, last_tool from subagents').all()), [{ id: 'a1', session_id: 's1', type: null, model: 'claude-opus-5-5', tool_calls: 1, last_tool: 'Bash' }]);
+  assert.deepEqual(plain(db.prepare("select id, session_id, type, model, tool_calls, last_tool from subagents where source = 'claude'").all()), [{ id: 'a1', session_id: 's1', type: null, model: 'claude-opus-5-5', tool_calls: 1, last_tool: 'Bash' }]);
   assert.ok(!all.includes(SECRET), `the store holds the secret: ${all.slice(Math.max(0, all.indexOf(SECRET) - 120), all.indexOf(SECRET) + 40)}`);
-  assert.equal(db.prepare('select waiting from sessions').get().waiting, null, 'a tool call after the prompt clears the wait');
+  assert.equal(db.prepare("select waiting from sessions where id = 's1'").get().waiting, null, 'a tool call after the prompt clears the wait');
   for (const f of fs.readdirSync(dirs.data)) assert.ok(!fs.readFileSync(path.join(dirs.data, f)).includes(SECRET), `${f} holds the secret`);
   // The hook itself: with the folder of the moment as the only folder, its line has no folder.
   fs.rmSync(eventsPath(), { force: true });

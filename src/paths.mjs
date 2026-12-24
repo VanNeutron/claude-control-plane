@@ -12,6 +12,7 @@ const home = (p) => (p === '~' ? os.homedir() : p.startsWith('~/') ? path.join(o
 export const projectsSetting = () => thresholds().projectsDir || '~/Projects';
 export const projectsDir = () => process.env.CONTROL_PROJECTS_DIR || home(projectsSetting());
 export const claudeDir = () => process.env.CONTROL_CLAUDE_DIR || path.join(os.homedir(), '.claude');
+export const hermesDir = () => process.env.CONTROL_HERMES_DIR || path.join(os.homedir(), '.hermes'); // read only while the switch "hermes" is on
 export const ghBin = () => process.env.CONTROL_GH_BIN || home(thresholds().ghPath || '/opt/homebrew/bin/gh');
 export const dbPath = () => path.join(dataDir(), 'control.db');
 export const eventsPath = () => path.join(dataDir(), 'events.jsonl');
