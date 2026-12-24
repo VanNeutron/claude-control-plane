@@ -18,9 +18,9 @@ See it with fake data before you install: `bin/control demo` (then open http://1
 | repo | A worktree that a runner left behind; worktrees with no active work; merged branches that are not deleted; branches whose remote branch is gone; commits on no remote; no remote at all; changed files with no active session | 3, clean-up |
 | ci | The newest run of a workflow on the default branch is red. A run of the default branch is a run with the branch name of the default branch and the event `push`, `schedule` or `workflow_dispatch`; each other event (for example `pull_request` or `workflow_run`) can carry the branch name of a fork and never counts. The finding says how old the evidence is | 1, now |
 | ci | A run that is active for more than twice the usual time of its workflow and more than 5 minutes; with fewer than 3 green runs of the workflow, more than 20 minutes. A workflow whose usual time on pull requests is above 5 minutes (`ciPrSlowMinutes`) | 3, clean-up |
-| harness | A runner item that is blocked on a question; a session that waits for a permission or for your input | 1, now |
-| harness | A runner item whose change waits for your merge. An item that is held (the mark `[held]`, a draft pull request, or "not for merge" in its title), an item at CI (`[ci]`) and an item whose pull request is merged do not count | 2, today |
-| harness | A runner session that ended with no result; a scan with errors; a scan that takes more than 20 seconds; plan limits that are old or never came (only with `planLimits` on); a Hermes database with other columns (only with `hermes` on) | 3, clean-up |
+| harness | A runner item that is blocked on a question; a session that waits for a permission or for your input; a Hermes card that its worker blocked or that Hermes gave up on (not one that you parked), and a Hermes chat that waits for you (only with `hermes` on) | 1, now |
+| harness | A runner item whose change waits for your merge. An item that is held (the mark `[held]`, a draft pull request, or "not for merge" in its title), an item at CI (`[ci]`) and an item whose pull request is merged do not count. A Hermes card that is approved and not merged (only with `hermes` on) | 2, today |
+| harness | A runner session that ended with no result; a scan with errors; a scan that takes more than 20 seconds; plan limits that are old or never came (only with `planLimits` on); a Hermes database with other columns, and a Hermes card whose process is gone (only with `hermes` on) | 3, clean-up |
 | backlog | A backlog file in a format that the parser cannot read | 3, clean-up |
 | instructions | A CLAUDE.md over 200 lines with its imports; a MEMORY.md over 200 lines or 25 KB; a path in backticks in an instruction file that is not on the disk (not a path that git ignores, a name pattern such as `docs/NN-name.md`, a credentials file, or a line of a decision log); an audit finding (two rules that conflict, a duplicate rule, a rule that names a thing that is gone); no audit result for 9 days | 3, clean-up |
 
@@ -79,17 +79,29 @@ Merge these entries with the hooks that you have. Check the event names against 
 }
 ```
 
-5. Open http://127.0.0.1:4319/.
+5. Optional, for the Hermes agent (with `"hermes": true` in `config/local.json`): the recorder of its waits. It writes one line when a Hermes chat waits for an approval or an answer, and one when it has it: the kind, the session id and the time, never the prompt. Add it to `config.yaml` of Hermes, and to the one of each Hermes profile that you use. Hermes asks one time for your consent for each entry:
+
+```yaml
+hooks:
+  on_human_input_request:
+    - command: /path/to/claude-control-plane/hooks/hermes-wait.sh
+      timeout: 5
+  on_human_input_resolved:
+    - command: /path/to/claude-control-plane/hooks/hermes-wait.sh
+      timeout: 5
+```
+
+6. Open http://127.0.0.1:4319/.
 
 ## Remove
 
 1. `bin/install remove` stops the scan and the dashboard server and removes the two agents.
-2. Remove the hook entries and the status line helper from `~/.claude/settings.json`.
+2. Remove the hook entries and the status line helper from `~/.claude/settings.json`, and the two hook entries from `config.yaml` of Hermes.
 3. Delete `~/Library/Application Support/claude-control/` to remove the data.
 
 ## What it stores, and where
 
-All data is in `~/Library/Application Support/claude-control/` (folder mode 700, files mode 600), in no git repository: `control.db` (the store), `events.jsonl` (the hook lines), `limits.json`, `audit.json`, and the logs of the two agents and of the audit. The store holds names and numbers only: no prompt, no answer, no command text, no file content and no file path of a session. It does hold branch names, commit subjects, workflow and job names, and the titles of pull requests, issues and backlog items. `docs/specs/phase-2-store-and-scan.md` lists each field. The scan never opens a folder of `neverOpen` in the projects folder.
+All data is in `~/Library/Application Support/claude-control/` (folder mode 700, files mode 600), in no git repository: `control.db` (the store), `events.jsonl` (the hook lines), `hermes-waits.jsonl` (the lines of the Hermes recorder), `limits.json`, `audit.json`, and the logs of the two agents and of the audit. The store holds names and numbers only: no prompt, no answer, no command text, no file content and no file path of a session. It does hold branch names, commit subjects, workflow and job names, and the titles of pull requests, issues, backlog items and Hermes cards. `docs/specs/phase-2-store-and-scan.md` lists each field. The scan never opens a folder of `neverOpen` in the projects folder.
 
 ## Know this before you install
 
@@ -100,7 +112,7 @@ All data is in `~/Library/Application Support/claude-control/` (folder mode 700,
 - **Text that an outsider can set reaches the copied prompt.** The names of workflows and jobs, and the branch names and titles of pull requests, come from GitHub. The "Copy for Claude Code" prompt marks the text of a finding as data, but read what you paste.
 - **It runs git each 30 seconds in each repository of the projects folder.** Each call turns off `core.fsmonitor` and `log.showSignature`, so a repository config cannot make the scan start a program by these keys. A repository whose own `.git/config` and `.gitattributes` define a clean filter can still run that filter during `git status`, as it does when you run `git status` there yourself. Do not put a repository that you do not trust in the projects folder.
 - **It reads GitHub with your `gh` sign-in**, read only, each 10 minutes for a project with no work and each scan while a run is active.
-- **Hermes as a second source: off by default.** With `"hermes": true` in `config/local.json`, the scan reads the sessions, headless runs and subagents of the Hermes agent from `~/.hermes/state.db` and from the database of each Hermes profile. These databases also hold your conversations with Hermes. The scan takes ids, names, times and counts only, and writes nothing there (`docs/specs/hermes-source.md`, tests SCAN-2 and HERMES-7). While the switch is off, it opens no file of Hermes (HERMES-3). The page shows a Hermes chat in a project as a main session; headless runs and chats in no project are only in the JSON (the fields `headless` and `noProject`).
+- **Hermes as a second source: off by default.** With `"hermes": true` in `config/local.json`, the scan reads the sessions, headless runs and subagents of the Hermes agent from `~/.hermes/state.db` and from the database of each Hermes profile, and the cards from its Kanban boards. These databases also hold your conversations with Hermes and the text of the cards. The scan takes ids, names, times and counts and the titles of the cards, and writes nothing there (`docs/specs/hermes-source.md`, tests SCAN-2, HERMES-7 and HERMES-16). While the switch is off, it opens no file of Hermes (HERMES-3). The page shows a Hermes chat in a project as a main session, and a finding for each card or chat that waits for you; headless runs, cards and chats in no project are only in the JSON (the fields `headless`, `cards` and `noProject`).
 
 ## Limits and status
 

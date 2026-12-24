@@ -74,6 +74,26 @@ function hermesState(dirs, project) {
     message.run(id, 'tool', s, s, null, null, null, null, s, s, s, t - 20);
   }
   h.close();
+  // A Kanban board: the secret is in the body, the comments, the question of the blocked card (the reason in its run and
+  // in its event), the hand-over, the errors and each other text. The title of a card is kept (section 3), so it has none.
+  const b = new DatabaseSync(path.join(root, 'kanban.db'));
+  b.exec(`pragma journal_mode = wal; create table tasks (id text primary key, title text, body text, assignee text, status text, created_by text, created_at int, started_at int, completed_at int, workspace_path text, branch_name text, tenant text, result text,
+      last_failure_error text, current_run_id int, skills text, block_kind text, claim_lock text);
+    create table task_comments (id integer primary key, task_id text, author text, body text, created_at int); create table task_attachments (id integer primary key, task_id text, filename text, stored_path text);
+    create table task_events (id integer primary key, task_id text, run_id int, kind text, payload text, created_at int);
+    create table task_runs (id integer primary key, task_id text, profile text, outcome text, claim_lock text, claim_expires int, worker_pid int, started_at int, ended_at int, summary text, metadata text, error text)`);
+  const now = Math.floor(t); const task = b.prepare(`insert into tasks values (${Array(18).fill('?').join(', ')})`);
+  const card = (id, status, kind) => task.run(id, `Card ${id.slice(0, 2)}`, s, s, status, s, now - 90, now - 80, status === 'done' ? now : null, deep, `card/${SECRET}`, s, s, s, null, s, kind, s);
+  card('k1', 'blocked', 'needs_input'); card('k2', 'done', null); card('k3', 'blocked', s); card(`k4 ${SECRET}`, 'blocked', s);
+  b.prepare('insert into task_comments values (null, ?, ?, ?, ?)').run('k1', s, s, now); b.prepare('insert into task_attachments values (null, ?, ?, ?)').run('k1', s, s);
+  const runOf = b.prepare(`insert into task_runs values (${Array(12).fill('?').join(', ')})`);
+  runOf.run(1, 'k1', s, 'blocked', s, null, null, now - 70, now - 60, `the question: ${s}`, JSON.stringify({ note: s, published_pr: s, worker_session_id: s, head: s, review_outcome: s }), s);
+  runOf.run(2, 'k2', s, 'completed', s, null, null, now - 70, now - 60, s, JSON.stringify({ review_outcome: 'approved', published_pr: `https://github.com/Owner/Shop/pull/7?${SECRET}`, files: [s] }), s);
+  runOf.run(3, 'k3', s, s, s, null, null, now - 70, now - 60, s, s, s);
+  const event = b.prepare('insert into task_events values (null, ?, ?, ?, ?, ?)');
+  event.run('k1', 1, 'owner_admitted', JSON.stringify({ session_id: 'h1', db: s, request_id: s }), now); event.run('k1', 1, 'blocked', JSON.stringify({ reason: s, kind: 'needs_input' }), now);
+  event.run('k2', 2, 'owner_admitted', JSON.stringify({ session_id: s }), now); event.run('k3', 3, s, s, now);
+  b.close();
 }
 
 test('SCAN-1 a project, its git state, its runner, its backlog and its session reach the store', () => {
@@ -144,7 +164,20 @@ test('SCAN-2 (A3) no text of a session reaches the store: not a prompt, an answe
     restRun(22, { head_repository: null, head_commit: { message: SECRET } }), restRun(23)] });
   // Hermes, the second source, with its switch on.
   hermesState(dirs, p);
+  // The recorder of the waits of Hermes: the prompt is in its input. Two more lines come from another program.
+  const waits = path.join(dirs.data, 'hermes-waits.jsonl');
+  execFileSync(path.join(REPO, 'hooks', 'hermes-wait.sh'), { env: { ...process.env, CONTROL_DATA_DIR: dirs.data }, input: JSON.stringify({ hook_event_name: 'on_human_input_request', session_id: 'h1', cwd: deep, profile: SECRET, tool_input: { command: SECRET },
+    extra: { kind: 'clarify', prompt: `which one, ${SECRET}?`, session_key: SECRET, request_id: SECRET } }) });
+  assert.ok(fs.readFileSync(waits, 'utf8').includes('clarify') && !fs.readFileSync(waits, 'utf8').includes(SECRET), 'the recorder wrote no text of the question');
+  fs.appendFileSync(waits, line({ at: new Date().toISOString(), event: 'request', kind: `ask ${SECRET}`, session_id: 'h1', prompt: SECRET }) + line({ at: new Date().toISOString(), event: 'request', kind: 'sudo', session_id: `h1 ${SECRET}` }));
   assert.deepEqual(scan({ limits: { hermes: true } }).errors, []); const db = openDb();
+  assert.deepEqual(db.prepare('pragma table_info(hermes_cards)').all().map((c) => c.name), ['board', 'id', 'title', 'project', 'stage', 'running', 'lost', 'wait', 'done', 'approved', 'pr', 'session_id', 'created_at', 'started_at', 'ended_at']);
+  assert.deepEqual(db.prepare('pragma table_info(hermes_waits)').all().map((c) => c.name), ['id', 'session_id', 'kind', 'at']);
+  assert.deepEqual(plain(db.prepare('select id, title, project, stage, wait, done, approved, pr, session_id from hermes_cards order by id').all()), [
+    { id: 'k1', title: 'Card k1', project: p, stage: 'building', wait: 'question', done: 0, approved: 0, pr: null, session_id: 'h1' },
+    { id: 'k2', title: 'Card k2', project: p, stage: 'committed', wait: null, done: 1, approved: 1, pr: 7, session_id: null },
+    { id: 'k3', title: 'Card k3', project: p, stage: 'queued', wait: null, done: 0, approved: 0, pr: null, session_id: null }]);
+  assert.equal(db.prepare("select waiting from sessions where id = 'h1'").get().waiting, 'clarify');
   assert.deepEqual(plain(db.prepare("select id, project, cwd, kind, entrypoint, model, last_tool, running_tool, context_tokens, context_window from sessions where source = 'hermes' order by id").all()), [
     { id: 'h1', project: p, cwd: p, kind: 'main', entrypoint: 'telegram', model: 'claude-opus-5-5', last_tool: 'clarify', running_tool: 'clarify', context_tokens: 40, context_window: 100 },
     { id: 'h3', project: null, cwd: null, kind: null, entrypoint: null, model: null, last_tool: null, running_tool: null, context_tokens: 0, context_window: null }]);

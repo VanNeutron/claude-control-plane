@@ -5,6 +5,7 @@ import path from 'node:path';
 import { usualSeconds, DEFAULT_BRANCH_SQL } from './ci.mjs';
 import { REPO, projectsSetting } from './paths.mjs';
 import { heldPr, mergedPr, openPr } from './runner.mjs';
+import { cardNow } from './hermes.mjs';
 import { backlogFileOf } from './requests.mjs';
 
 const STAGES = ['queued', 'building', 'committed', 'ci', 'merged'];
@@ -95,12 +96,20 @@ export function buildState(db, limits, now = new Date().toISOString()) {
       return { kind: s.kind, ended: s.ended_at, row: { id: s.id, source: s.source, background: [], agents, changes: [], where: s.entrypoint, model: s.model, firstAt: s.first_at, contextPct: fillOf(s), contextTokens: s.context_tokens,
         compactions: s.compactions, lastAt: s.last_at, lastTool: s.last_tool, runningTool: s.running_tool, waiting: s.waiting, tokens: s.input_tokens + s.output_tokens + s.cache_creation_tokens, subagents } };
     });
-    return { chats: rows.filter((r) => r.kind === 'main' && !r.ended && (r.row.lastAt >= ago(10) || r.row.subagents || (r.row.runningTool && r.row.lastAt > activeSince))).map((r) => r.row),
+    return { chats: rows.filter((r) => r.kind === 'main' && !r.ended && (r.row.lastAt >= ago(10) || r.row.waiting || r.row.subagents || (r.row.runningTool && r.row.lastAt > activeSince))).map((r) => r.row),
       headless: rows.filter((r) => r.kind === 'headless' && (!r.ended || r.ended >= ago(10))).map((r) => {
-        const silent = !r.ended && r.row.lastAt <= activeSince && !r.row.subagents;
+        const silent = !r.ended && r.row.lastAt <= activeSince && !r.row.subagents && !r.row.waiting;
         return { ...r.row, endedAt: r.ended, live: !r.ended && !silent, silent };
       }) };
   };
+  // The Kanban cards of Hermes (docs/specs/hermes-source.md, section 9), on the same five stages as a runner item. A stopped card has the stage "stopped",
+  // which is not one of the five: stageIndex says where it stood. A card that is done leaves 2 hours after its end or its merge, but not while it waits.
+  const cardsOf = (project) => all('select * from hermes_cards where project is ? order by coalesce(started_at, created_at) desc, board, id', project).map((c) => {
+    const { stage, place, lost, merged, checks, pr, wait } = cardNow(db, c);
+    if (c.done && !wait && !checks && (merged && pr.merged_at > c.ended_at ? pr.merged_at : c.ended_at) < ago(120)) return null;
+    return { id: c.id, board: c.board, source: 'hermes', title: c.title, stage, stageIndex: STAGES.indexOf(place), done: Boolean(c.done), live: Boolean(c.running) && !lost, lost, wait,
+      session: c.session_id, agents: c.session_id ? agentsOf(c.session_id) : [], startedAt: c.started_at, endedAt: c.ended_at, pr: c.pr, change: pr ? change(pr) : null };
+  }).filter(Boolean);
   const projects = all('select * from projects order by name').map((p) => {
     // A main session is on the page while it is active, and for 12 hours while it waits for the user.
     const sessions = all("select * from sessions where project = ? and kind = 'main' and source = 'claude' and ended_at is null and (last_at > ? or (waiting is not null and last_at > ?)) order by last_at desc", p.path, activeSince, new Date(Date.parse(now) - 12 * 3600000).toISOString())
@@ -155,9 +164,9 @@ export function buildState(db, limits, now = new Date().toISOString()) {
         // The desktop app writes no end event when the user leaves a session. A session with no activity for 10 minutes, and with no work in the background, is not on the page.
         .map((x) => ({ ...x, subagents: everyAgent(x.agents).filter((a) => a.live).length }))
         .filter((x) => x.background.length || x.subagents || x.waiting || Date.parse(x.lastAt) >= Date.parse(now) - 10 * 60000);
-    const hermes = hermesOf(p.path); const shown = [...claude, ...hermes.chats];
+    const hermes = hermesOf(p.path); const cards = cardsOf(p.path); const shown = [...claude, ...hermes.chats];
     return {
-      name: p.name, path: p.path, active: shown.length + live.length + hermes.headless.filter((x) => x.live).length > 0,
+      name: p.name, path: p.path, active: shown.length + live.length + hermes.headless.filter((x) => x.live).length + cards.filter((c) => c.live).length > 0,
       blocking: needs(mine), cleanup: mine.filter((f) => f.severity === 'cleanup').length,
       branch: p.head_branch, defaultBranch: p.default_branch, dirty: p.dirty_count, unpushed: p.unpushed_count, hasRemote: Boolean(p.remote),
       mainState: mainRun ? (mainRun.status !== 'completed' ? 'CI in progress' : mainRun.conclusion === 'success' ? 'CI green' : `CI ${mainRun.conclusion}`) : (p.has_ci ? 'no CI run read yet' : 'no CI'),
@@ -168,7 +177,7 @@ export function buildState(db, limits, now = new Date().toISOString()) {
         needsYou: needs(mine), waitingOnCi: ciActive.length,
         worktreesLeft: all('select path from worktrees where project = ? and is_runner = 1', p.path).filter((w) => !live.some((l) => l.worktree === w.path)).length },
       runner: runner ? { active: Boolean(runner.active), state: runner.state, reason: runner.reason, at: runner.at } : null,
-      sessions: shown, headless: hermes.headless, // the headless runs of Hermes; a runner of Claude Code is in workstreams
+      sessions: shown, headless: hermes.headless, cards, // the headless runs and the cards of Hermes; a runner of Claude Code is in workstreams
       workstreams: [...live, ...kept].map(card),
       // The open pull requests that no session on this page made (a bot, an older session).
       otherChanges: changesOf(p.path).filter((c) => c.state === 'OPEN' && !c.sessions.some((id) => shown.some((s) => s.id === id))),
@@ -207,8 +216,8 @@ export function buildState(db, limits, now = new Date().toISOString()) {
       // Priority 1, 2 and 3 apart: the header, the banner and the rail count priority 1 as "need you".
       priorities: counts(findings), sessions: projects.reduce((n, p) => n + p.sessions.length, 0), waitingOnCi: projects.reduce((n, p) => n + p.stats.waitingOnCi, 0), queued: projects.reduce((n, p) => n + p.stats.queued, 0) },
     categories: CATEGORIES, stages: STAGES, changeStages: CHANGE_STAGES, projects,
-    // The sessions of Hermes in no project (a chat about several projects). The totals do not count them.
-    noProject: { sessions: elsewhere.chats, headless: elsewhere.headless }, findings: findings.map(finding), shelved: shelvedRows.map(finding), globalFiles: contextFiles(db, 'global', limits, now) };
+    // The sessions and the cards of Hermes in no project (a chat about several projects). The totals do not count them.
+    noProject: { sessions: elsewhere.chats, headless: elsewhere.headless, cards: cardsOf(null) }, findings: findings.map(finding), shelved: shelvedRows.map(finding), globalFiles: contextFiles(db, 'global', limits, now) };
 }
 
 function contextFiles(db, project, limits, now) {

@@ -185,7 +185,7 @@ export function scanSubagents(db, now = Date.now()) {
     }
   }
   // A row leaves the store when its file has no change for one day.
-  for (const r of db.prepare('select id from subagents').all()) if (!seen.includes(r.id)) db.prepare('delete from subagents where id = ?').run(r.id);
+  for (const r of db.prepare("select id from subagents where source = 'claude'").all()) if (!seen.includes(r.id)) db.prepare('delete from subagents where id = ?').run(r.id);
   return n;
 }
 
