@@ -301,17 +301,18 @@ test('HERMES-12 a board gives each wait; a card that a person parked is not a qu
   b.card('draft', 'done', done); b.run('draft', 'completed', { metadata: { ...ok, ...url(3) } });
   b.card('closed', 'done', done); b.run('closed', 'completed', { metadata: { ...ok, ...url(4) } });
   b.card('notyet', 'done', done); b.run('notyet', 'completed', { metadata: url(5) }); // done by its builder: the review is another card
+  b.card('small', 'done', done); b.run('small', 'completed', { metadata: { review_outcome: 'not_needed', ...url(6) } }); // a small card has no review
   b.card('noproject', 'blocked', { block_kind: 'needs_input' }); b.asked('noproject'); b.close();
-  const db0 = openDb(); for (const n of [1, 2, 5]) pull(db0, p, n); pull(db0, p, 3, { draft: 1 }); pull(db0, p, 4, { state: 'CLOSED' }); db0.close();
+  const db0 = openDb(); for (const n of [1, 2, 5, 6]) pull(db0, p, n); pull(db0, p, 3, { draft: 1 }); pull(db0, p, 4, { state: 'CLOSED' }); db0.close();
   const { db, errors } = run(); assert.deepEqual(errors, []); const st = state(db);
   assert.deepEqual(facts(st.projects[0].cards, 'stage', 'wait'), { question: ['building', 'question'], untyped: ['building', 'question'], loop: ['building', 'question'], access: ['building', 'capability'], flaky: ['building', 'transient'],
     gaveup: ['building', 'gave_up'], nospawn: ['building', 'gave_up'], labelled: ['building', 'gave_up'], reviewq: ['committed', 'question'],
-    ...Object.fromEntries(['parked', 'parked2', 'p-reason', 'p-answered', 'p-reclaimed', 'p-gaveup', 'p-twice', 'p-twice2', 'p-dragged'].map((id) => [id, ['queued', null]])), answered: ['queued', null], merge: ['committed', 'merge'], mergemeta: ['committed', 'merge'], draft: ['committed', null], closed: ['committed', null], notyet: ['committed', null] });
+    ...Object.fromEntries(['parked', 'parked2', 'p-reason', 'p-answered', 'p-reclaimed', 'p-gaveup', 'p-twice', 'p-twice2', 'p-dragged'].map((id) => [id, ['queued', null]])), answered: ['queued', null], merge: ['committed', 'merge'], mergemeta: ['committed', 'merge'], draft: ['committed', null], closed: ['committed', null], notyet: ['committed', null], small: ['committed', 'merge'] });
   assert.deepEqual(st.noProject.cards.map((v) => [v.id, v.wait]), [['noproject', 'question']]);
-  assert.deepEqual(openKeys(db).sort(), [...['access', 'flaky', 'gaveup', 'labelled', 'loop', 'noproject', 'nospawn', 'question', 'reviewq', 'untyped'].map((id) => `blocked:hermes-default-${id} blocking`), ...['merge', 'mergemeta'].map((id) => `waiting-merge:hermes-default-${id} blocking`)]);
-  assert.deepEqual(st.findings.filter((f) => /merge$/.test(f.title)).map((f) => f.priority), [2, 2]); assert.equal(st.findings.find((f) => /noproject/.test(f.title)).project, 'global');
+  assert.deepEqual(openKeys(db).sort(), [...['access', 'flaky', 'gaveup', 'labelled', 'loop', 'noproject', 'nospawn', 'question', 'reviewq', 'untyped'].map((id) => `blocked:hermes-default-${id} blocking`), ...['merge', 'mergemeta', 'small'].map((id) => `waiting-merge:hermes-default-${id} blocking`)]);
+  assert.deepEqual(st.findings.filter((f) => /merge$/.test(f.title)).map((f) => f.priority), [2, 2, 2]); assert.equal(st.findings.find((f) => /noproject/.test(f.title)).project, 'global');
   // The merge ends the wait and its finding; with the switch off the cards go.
-  for (const n of [1, 2]) pull(db, p, n, MERGED()); db.close();
+  for (const n of [1, 2, 6]) pull(db, p, n, MERGED()); db.close();
   const r = run(); assert.ok(!openKeys(r.db).some((k) => k.startsWith('waiting-merge'))); assert.equal(cardsOf(state(r.db).projects[0].cards).merge.stage, 'merged'); r.db.close();
   scan({ ci: false }); const off = openDb(); assert.equal(off.prepare('select count(*) n from hermes_cards').get().n, 0); assert.deepEqual(openKeys(off), []); off.close();
 });

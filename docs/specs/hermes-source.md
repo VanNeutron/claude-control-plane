@@ -100,7 +100,7 @@ The page in `web/` draws a chat of Hermes as a main session, and the findings of
 
 A card that waits stays where it stood: `committed` if its last hand-over was a request for a review, else `building`.
 
-Approved: the last run says `review_outcome: approved`, or the last hand-over before the end was a request for a review. A card that its builder closed is not approved. A local branch that was merged as another commit (a squash) waits until the branch is deleted, or until a pull request with its name or commit is merged.
+Approved: the last run says `review_outcome: approved`, or the last hand-over before the end was a request for a review. A card that its builder closed is approved only with `review_outcome: not_needed`: a small card has no review. A local branch that was merged as another commit (a squash) waits until the branch is deleted, or until a pull request with its name or commit is merged.
 
 **Findings.** Each wait is a blocking finding: `merge` has priority 2, the others priority 1. A stopped card is a clean-up finding. A finding names the card, its title and its board, and never the question. A card in no project has a finding of `global`.
 
