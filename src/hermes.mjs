@@ -198,7 +198,8 @@ function cardRow(db, board, card, runs, procs, worktreeMap, now) {
   const running = card.status === 'running'; const done = card.status === 'done'; const wait = waitOf(card, runs);
   const lost = running && isGone(runs.find((r) => r.id === card.current_run_id) || (last && !last.ended_at ? last : null), procs, now);
   const stage = done || card.status === 'review' ? 'committed' : running || wait ? (inReview ? 'committed' : 'building') : 'queued';
-  const approved = done && (last?.review_outcome === 'approved' || inReview);
+  // A small card has no review: its builder closes it with "not_needed", and then it waits for the merge too.
+  const approved = done && (['approved', 'not_needed'].includes(last?.review_outcome) || inReview);
   const branch = (typeof card.branch_name === 'string' && card.branch_name) || (root && root !== project && db.prepare('select branch from worktrees where project = ? and path = ?').get(project, root)?.branch) || null;
   const pr = prOf(db, project, runs, branch);
   // Approved with no pull request: it waits while its branch has a commit that the card made and that is not merged.
